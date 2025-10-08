@@ -88,21 +88,50 @@ $Global:OVPN_CONFIG = @{
     RequiredModules   = @('PSSQLite')
 }
 
-# Import all modules
+# Import all modules with error handling
 $ModulePath = Join-Path $PSScriptRoot "modules"
+$modulesLoaded = 0
+
 if (Test-Path $ModulePath) {
-    Get-ChildItem -Path $ModulePath -Filter "*.psm1" -Recurse | ForEach-Object {
-        try {
-            Import-Module $_.FullName -Force -ErrorAction Stop
-            Write-Verbose "Loaded module: $($_.Name)"
+    Write-Verbose "Loading modules from: $ModulePath"
+    
+    # Get all .psm1 files recursively
+    $moduleFiles = Get-ChildItem -Path $ModulePath -Filter "*.psm1" -Recurse -ErrorAction SilentlyContinue
+    
+    if ($moduleFiles) {
+        foreach ($moduleFile in $moduleFiles) {
+            try {
+                Import-Module $moduleFile.FullName -Force -ErrorAction Stop
+                Write-Verbose "✓ Loaded module: $($moduleFile.Name)"
+                $modulesLoaded++
+            }
+            catch {
+                Write-Warning "Failed to load module $($moduleFile.Name): $_"
+            }
         }
-        catch {
-            Write-Warning "Failed to load module $($_.Name): $_"
+        
+        if ($modulesLoaded -eq 0) {
+            Write-Warning "No modules were successfully loaded from $ModulePath"
         }
+        else {
+            Write-Verbose "Successfully loaded $modulesLoaded module(s)"
+        }
+    }
+    else {
+        Write-Warning "No module files (.psm1) found in $ModulePath"
     }
 }
 else {
-    Write-Warning "Module path not found: $ModulePath"
+    Write-Warning "Module directory not found: $ModulePath"
+    Write-Host "`nPlease ensure the following directory structure exists:" -ForegroundColor Yellow
+    Write-Host "  $PSScriptRoot\modules\" -ForegroundColor Cyan
+    Write-Host "    ├── Installer\" -ForegroundColor Cyan
+    Write-Host "    ├── Security\" -ForegroundColor Cyan
+    Write-Host "    ├── ClientManagement\" -ForegroundColor Cyan
+    Write-Host "    ├── ServerConfig\" -ForegroundColor Cyan
+    Write-Host "    ├── Database\" -ForegroundColor Cyan
+    Write-Host "    └── Utils\" -ForegroundColor Cyan
+    exit 1
 }
 
 # Main Script Logic
