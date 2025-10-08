@@ -1,0 +1,378 @@
+################################################################################
+# modules/Security/CA.psm1
+# Certificate Authority Management
+################################################################################
+
+function Initialize-CA {
+    [CmdletBinding()]
+    param(
+        [int]$KeyLifetime = 3650,  # 10 years default
+        [switch]$Interactive
+    )
+
+    Write-Log "Initializing Certificate Authority..." -Level Info
+    
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $caKey = Join-Path $caPath "ca.key"
+    $caCert = Join-Path $caPath "ca.crt"
+    $caSerial = Join-Path $caPath "serial"
+    $caIndex = Join-Path $caPath "index.txt"
+    
+    # Check if CA already exists
+    if ((Test-Path $caKey) -and (Test-Path $caCert)) {
+        if ($Interactive) {
+            $response = Read-Host "CA already exists. Regenerate? (yes/no)"
+            if ($response -ne "yes") {
+                Write-Log "Using existing CA" -Level Info
+                return
+            }
+        } else {
+            Write-Log "CA already exists, skipping initialization" -Level Info
+            return
+        }
+    }
+    
+    # Generate CA configuration
+    $hostname = Get-ServerHostname
+    $caConfig = @"
+[ ca ]
+default_ca = CA_default
+
+[ CA_default ]
+dir              = $($caPath -replace '\\','\\')
+database         = `$dir/index.txt
+serial           = `$dir/serial
+new_certs_dir    = `$dir/issued
+certificate      = `$dir/ca.crt
+private_key      = `$dir/ca.key
+default_md       = sha256
+default_days     = 365
+policy           = policy_anything
+
+[ policy_anything ]
+countryName            = optional
+stateOrProvinceName    = optional
+localityName           = optional
+organizationName       = optional
+organizationalUnitName = optional
+commonName             = supplied
+emailAddress           = optional
+
+[ req ]
+default_bits       = 4096
+default_keyfile    = ca.key
+default_md         = sha256
+distinguished_name = req_distinguished_name
+x509_extensions    = v3_ca
+string_mask        = utf8only
+
+[ req_distinguished_name ]
+countryName                     = Country Name (2 letter code)
+countryName_default             = US
+stateOrProvinceName             = State or Province Name
+stateOrProvinceName_default     = State
+localityName                    = Locality Name
+localityName_default            = City
+organizationName                = Organization Name
+organizationName_default        = OpenVPN-CA
+organizationalUnitName          = Organizational Unit Name
+organizationalUnitName_default  = VPN-Services
+commonName                      = Common Name
+commonName_default              = OpenVPN-CA-$hostname
+emailAddress                    = Email Address
+
+[ v3_ca ]
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints       = critical, CA:true
+keyUsage               = critical, digitalSignature, cRLSign, keyCertSign
+
+[ server ]
+basicConstraints       = CA:FALSE
+nsCertType             = server
+nsComment              = "OpenVPN Server Certificate"
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer:always
+extendedKeyUsage       = serverAuth
+keyUsage               = digitalSignature, keyEncipherment
+
+[ client ]
+basicConstraints       = CA:FALSE
+nsCertType             = client
+nsComment              = "OpenVPN Client Certificate"
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer:always
+extendedKeyUsage       = clientAuth
+keyUsage               = digitalSignature
+"@
+
+    $configPath = Join-Path $caPath "openssl.cnf"
+    $caConfig | Out-File -FilePath $configPath -Encoding utf8
+    
+    # Prompt for CA passphrase
+    if ($Interactive) {
+        $caPass = Read-Host -AsSecureString "Enter CA private key passphrase (min 8 chars)"
+        $caPassConfirm = Read-Host -AsSecureString "Confirm passphrase"
+        
+        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($caPass)
+        )
+        $plainConfirm = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($caPassConfirm)
+        )
+        
+        if ($plainPass -ne $plainConfirm) {
+            throw "Passphrases do not match"
+        }
+        if ($plainPass.Length -lt 8) {
+            throw "Passphrase must be at least 8 characters"
+        }
+    } else {
+        # Generate strong random passphrase for quickstart
+        $plainPass = New-RandomPassword -Length 32
+        $passFile = Join-Path $caPath "ca.pass"
+        $plainPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+        Write-Log "CA passphrase saved to: $passFile (KEEP SECURE!)" -Level Warning
+    }
+    
+    # Save passphrase for OpenSSL
+    $passFile = Join-Path $env:TEMP "ca.tmp"
+    $plainPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+    
+    try {
+        # Generate CA private key (4096-bit RSA)
+        Write-Log "Generating CA private key (4096-bit)..." -Level Info
+        $opensslArgs = @(
+            "genrsa"
+            "-aes256"
+            "-passout", "file:$passFile"
+            "-out", $caKey
+            "4096"
+        )
+        Invoke-OpenSSL -Arguments $opensslArgs
+        
+        # Generate CA certificate
+        Write-Log "Generating CA certificate (${KeyLifetime} days)..." -Level Info
+        $opensslArgs = @(
+            "req"
+            "-new"
+            "-x509"
+            "-days", $KeyLifetime
+            "-key", $caKey
+            "-passin", "file:$passFile"
+            "-out", $caCert
+            "-config", $configPath
+            "-subj", "/C=US/ST=State/L=City/O=OpenVPN-CA/OU=VPN/CN=OpenVPN-CA-$hostname"
+        )
+        Invoke-OpenSSL -Arguments $opensslArgs
+        
+        # Initialize CA database files
+        New-Item -Path $caIndex -ItemType File -Force | Out-Null
+        "01" | Out-File -FilePath $caSerial -Encoding utf8 -NoNewline
+        
+        Write-Log "Certificate Authority initialized successfully" -Level Success
+        
+        # Display CA certificate info
+        $certInfo = Get-CertificateInfo -CertPath $caCert
+        Write-Log "CA Subject: $($certInfo.Subject)" -Level Info
+        Write-Log "CA Valid Until: $($certInfo.NotAfter)" -Level Info
+    }
+    finally {
+        if (Test-Path $passFile) {
+            Remove-Item $passFile -Force
+        }
+    }
+}
+
+function New-ServerCertificate {
+    [CmdletBinding()]
+    param(
+        [switch]$Quickstart
+    )
+
+    Write-Log "Generating server certificate..." -Level Info
+    
+    $serverPath = Join-Path $Global:OVPN_CONFIG.CertPath "server"
+    $serverKey = Join-Path $serverPath "server.key"
+    $serverCsr = Join-Path $serverPath "server.csr"
+    $serverCert = Join-Path $serverPath "server.crt"
+    $dhParam = Join-Path $serverPath "dh2048.pem"
+    $tlsAuth = Join-Path $serverPath "ta.key"
+    
+    $hostname = Get-ServerHostname
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $configPath = Join-Path $caPath "openssl.cnf"
+    
+    # Generate server private key (no passphrase for service)
+    Write-Log "Generating server private key..." -Level Info
+    $opensslArgs = @(
+        "genrsa"
+        "-out", $serverKey
+        "4096"
+    )
+    Invoke-OpenSSL -Arguments $opensslArgs
+    
+    # Generate certificate signing request
+    Write-Log "Generating certificate signing request..." -Level Info
+    $opensslArgs = @(
+        "req"
+        "-new"
+        "-key", $serverKey
+        "-out", $serverCsr
+        "-config", $configPath
+        "-subj", "/C=US/ST=State/L=City/O=OpenVPN-Server/OU=VPN/CN=server-$hostname"
+    )
+    Invoke-OpenSSL -Arguments $opensslArgs
+    
+    # Sign server certificate with CA
+    Write-Log "Signing server certificate with CA..." -Level Info
+    $caPass = Get-CAPassphrase
+    $passFile = Join-Path $env:TEMP "ca.tmp"
+    $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+    
+    try {
+        $keyLifetime = if ($Quickstart) { 3650 } else { 825 }  # 10y vs 2.25y
+        
+        $opensslArgs = @(
+            "x509"
+            "-req"
+            "-in", $serverCsr
+            "-CA", (Join-Path $caPath "ca.crt")
+            "-CAkey", (Join-Path $caPath "ca.key")
+            "-CAserial", (Join-Path $caPath "serial")
+            "-passin", "file:$passFile"
+            "-out", $serverCert
+            "-days", $keyLifetime
+            "-extensions", "server"
+            "-extfile", $configPath
+        )
+        Invoke-OpenSSL -Arguments $opensslArgs
+        
+        Write-Log "Server certificate generated and signed" -Level Success
+    }
+    finally {
+        if (Test-Path $passFile) {
+            Remove-Item $passFile -Force
+        }
+    }
+    
+    # Generate Diffie-Hellman parameters
+    Write-Log "Generating Diffie-Hellman parameters (2048-bit, may take several minutes)..." -Level Info
+    $opensslArgs = @(
+        "dhparam"
+        "-out", $dhParam
+        "2048"
+    )
+    Invoke-OpenSSL -Arguments $opensslArgs
+    Write-Log "DH parameters generated" -Level Success
+    
+    # Generate TLS-Auth key
+    Write-Log "Generating TLS-Auth key..." -Level Info
+    $openvpnPath = "C:\Program Files\OpenVPN\bin\openvpn.exe"
+    & $openvpnPath --genkey secret $tlsAuth
+    Write-Log "TLS-Auth key generated" -Level Success
+    
+    # Generate initial CRL
+    Initialize-CRL
+}
+
+function Initialize-CRL {
+    [CmdletBinding()]
+    param()
+
+    Write-Log "Initializing Certificate Revocation List..." -Level Info
+    
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $crlPath = Join-Path $Global:OVPN_CONFIG.CertPath "crl"
+    $crlFile = Join-Path $crlPath "crl.pem"
+    $configPath = Join-Path $caPath "openssl.cnf"
+    
+    $caPass = Get-CAPassphrase
+    $passFile = Join-Path $env:TEMP "ca.tmp"
+    $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+    
+    try {
+        $opensslArgs = @(
+            "ca"
+            "-config", $configPath
+            "-gencrl"
+            "-passin", "file:$passFile"
+            "-out", $crlFile
+        )
+        Invoke-OpenSSL -Arguments $opensslArgs
+        
+        Write-Log "CRL initialized: $crlFile" -Level Success
+    }
+    finally {
+        if (Test-Path $passFile) {
+            Remove-Item $passFile -Force
+        }
+    }
+}
+
+function Get-CAPassphrase {
+    [CmdletBinding()]
+    param()
+
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $passFile = Join-Path $caPath "ca.pass"
+    
+    if (Test-Path $passFile) {
+        return Get-Content $passFile -Raw
+    }
+    
+    # Prompt interactively
+    $caPass = Read-Host -AsSecureString "Enter CA passphrase"
+    $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($caPass)
+    )
+    return $plainPass
+}
+
+function Invoke-OpenSSL {
+    [CmdletBinding()]
+    param(
+        [string[]]$Arguments
+    )
+
+    if (-not $Global:OPENSSL_PATH) {
+        throw "OpenSSL not found. Please install OpenVPN first."
+    }
+    
+    Write-Log "OpenSSL: $($Arguments -join ' ')" -Level Debug
+    
+    $result = & $Global:OPENSSL_PATH $Arguments 2>&1
+    
+    if ($LASTEXITCODE -ne 0) {
+        throw "OpenSSL command failed: $result"
+    }
+    
+    return $result
+}
+
+function Get-CertificateInfo {
+    [CmdletBinding()]
+    param(
+        [string]$CertPath
+    )
+
+    $opensslArgs = @(
+        "x509"
+        "-in", $CertPath
+        "-noout"
+        "-subject"
+        "-dates"
+    )
+    
+    $output = Invoke-OpenSSL -Arguments $opensslArgs
+    
+    $info = @{
+        Subject = ($output | Where-Object { $_ -match "subject=" }) -replace "subject=", ""
+        NotBefore = ($output | Where-Object { $_ -match "notBefore=" }) -replace "notBefore=", ""
+        NotAfter = ($output | Where-Object { $_ -match "notAfter=" }) -replace "notAfter=", ""
+    }
+    
+    return [PSCustomObject]$info
+}
+
+Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Get-CertificateInfo
