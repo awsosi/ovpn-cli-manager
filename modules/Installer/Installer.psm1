@@ -412,33 +412,69 @@ function New-CAManual {
     # Generate random password
     $password = New-RandomPassword -Length 32
     
-    # Save password with correct encoding
-    [System.IO.File]::WriteAllText($caPass, $password, (New-Object System.Text.UTF8Encoding $false))
-    Write-Host "    CA password saved to: $caPass" -ForegroundColor Gray
+    # Encrypt password using Windows DPAPI and save
+    $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
+    $encryptedPassword = $securePassword | ConvertFrom-SecureString
+    $encryptedPassword | Out-File -FilePath $caPass -Encoding UTF8
+    Write-Host "    CA password encrypted and saved to: $caPass" -ForegroundColor Gray
     
-    # Save to temp file for OpenSSL
-    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
-    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
-    
+    # Set strict permissions on the password file
     try {
-        # Generate CA private key
-        & $openssl genrsa -aes256 -passout "file:$passTempFile" -out $caKey 4096 2>&1 | Out-Null
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate CA private key"
-        }
-        
-        # Generate CA certificate
-        & $openssl req -new -x509 -days $KeyLifetime -key $caKey -passin "file:$passTempFile" -out $caCert -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA" 2>&1 | Out-Null
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate CA certificate"
-        }
+        icacls $caPass /inheritance:r /grant "Administrators:F" 2>&1 | Out-Null
+        Write-Host "    CA password file secured (Administrators only)" -ForegroundColor Gray
     }
-    finally {
-        if (Test-Path $passTempFile) {
-            Remove-Item $passTempFile -Force
-        }
+    catch {
+        Write-Warning "Could not set file permissions on CA password file"
+    }
+    
+    # Generate CA private key (password passed via stdin)
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $openssl
+    $processInfo.Arguments = "genrsa -aes256 -passout stdin -out `"$caKey`" 4096"
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    # Write password to stdin (in memory only)
+    $process.StandardInput.WriteLine($password)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to generate CA private key: $errorOutput"
+    }
+    
+    # Generate CA certificate (password passed via stdin)
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $openssl
+    $processInfo.Arguments = "req -new -x509 -days $KeyLifetime -key `"$caKey`" -passin stdin -out `"$caCert`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA`""
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    # Write password to stdin (in memory only)
+    $process.StandardInput.WriteLine($password)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to generate CA certificate: $errorOutput"
     }
 }
 
@@ -456,37 +492,50 @@ function New-ServerCertManual {
     
     $openssl = $Global:OPENSSL_PATH
     
-    # Read CA password with correct encoding
-    $password = [System.IO.File]::ReadAllText($caPass, [System.Text.UTF8Encoding]::new($false))
-    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
-    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
+    # Read and decrypt CA password (in memory only)
+    $encryptedPassword = Get-Content $caPass -Raw
+    $securePassword = $encryptedPassword | ConvertTo-SecureString
+    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+    )
     
-    try {
-        # Generate server private key
-        & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate server private key"
-        }
-        
-        # Generate server certificate request
-        & $openssl req -new -key (Join-Path $serverDir "server.key") -out (Join-Path $serverDir "server.csr") -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=Server/CN=server" 2>&1 | Out-Null
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate server CSR"
-        }
-        
-        # Sign server certificate
-        & $openssl x509 -req -days $KeyLifetime -in (Join-Path $serverDir "server.csr") -CA (Join-Path $caDir "ca.crt") -CAkey (Join-Path $caDir "ca.key") -CAcreateserial -out (Join-Path $serverDir "server.crt") -passin "file:$passTempFile" 2>&1 | Out-Null
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to sign server certificate"
-        }
+    # Generate server private key (no password)
+    & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null
+    
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to generate server private key"
     }
-    finally {
-        if (Test-Path $passTempFile) {
-            Remove-Item $passTempFile -Force
-        }
+    
+    # Generate server certificate request
+    & $openssl req -new -key (Join-Path $serverDir "server.key") -out (Join-Path $serverDir "server.csr") -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=Server/CN=server" 2>&1 | Out-Null
+    
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to generate server CSR"
+    }
+    
+    # Sign server certificate (password passed via stdin)
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $openssl
+    $processInfo.Arguments = "x509 -req -days $KeyLifetime -in `"$(Join-Path $serverDir 'server.csr')`" -CA `"$(Join-Path $caDir 'ca.crt')`" -CAkey `"$(Join-Path $caDir 'ca.key')`" -CAcreateserial -out `"$(Join-Path $serverDir 'server.crt')`" -passin stdin"
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    # Write password to stdin (in memory only)
+    $process.StandardInput.WriteLine($password)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to sign server certificate: $errorOutput"
     }
 }
 

@@ -141,34 +141,36 @@ function New-ClientCertificate {
     # Sign the certificate with CA
     Write-Host "  [3/5] Signing certificate with CA..." -ForegroundColor Cyan
     
-    # Read CA password with correct encoding
-    $password = [System.IO.File]::ReadAllText($caPass, [System.Text.UTF8Encoding]::new($false))
-    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
-    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
+    # Read and decrypt CA password (in memory only)
+    $encryptedPassword = Get-Content $caPass -Raw
+    $securePassword = $encryptedPassword | ConvertTo-SecureString
+    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+    )
     
-    try {
-        $signArgs = @(
-            "x509"
-            "-req"
-            "-in", $clientCsr
-            "-CA", $caCert
-            "-CAkey", $caKey
-            "-CAcreateserial"
-            "-out", $clientCert
-            "-days", $validityDays
-            "-passin", "file:$passTempFile"
-        )
-
-        $result = & $Global:OPENSSL_PATH $signArgs 2>&1
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to sign certificate: $result"
-        }
-    }
-    finally {
-        if (Test-Path $passTempFile) {
-            Remove-Item $passTempFile -Force
-        }
+    # Sign certificate using stdin for password (no temp file)
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $Global:OPENSSL_PATH
+    $processInfo.Arguments = "x509 -req -in `"$clientCsr`" -CA `"$caCert`" -CAkey `"$caKey`" -CAcreateserial -out `"$clientCert`" -days $validityDays -passin stdin"
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    # Write password to stdin (in memory only)
+    $process.StandardInput.WriteLine($password)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to sign certificate: $errorOutput"
     }
 
     # Get serial number
