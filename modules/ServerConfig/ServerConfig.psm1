@@ -95,10 +95,9 @@ function Save-ServerConfiguration {
             Import-Module PSSQLite -ErrorAction Stop
         }
 
-        # The existing schema uses config_key/config_value pairs
-        # Convert arrays to JSON strings
-        $dnsJson = $Config.DNS | ConvertTo-Json -Compress
-        $routesJson = if ($Config.PushRoutes) { $Config.PushRoutes | ConvertTo-Json -Compress } else { '[]' }
+        # Convert arrays to comma-separated strings for easier storage
+        $dnsString = $Config.DNS -join ','
+        $routesString = if ($Config.PushRoutes) { $Config.PushRoutes -join ',' } else { '' }
         $hostname = Get-ServerHostname
         
         # Save each config item as a key-value pair
@@ -108,10 +107,11 @@ function Save-ServerConfiguration {
             'protocol' = $Config.Protocol
             'subnet' = $Config.Subnet
             'netmask' = $Config.Netmask
-            'dns' = $dnsJson
+            'dns' = $dnsString
             'log_level' = $Config.LogLevel.ToString()
             'max_clients' = $Config.MaxClients.ToString()
-            'push_routes' = $routesJson
+            'push_routes' = $routesString
+            'split_tunnel' = $Config.SplitTunnel.ToString()
         }
         
         foreach ($key in $configItems.Keys) {

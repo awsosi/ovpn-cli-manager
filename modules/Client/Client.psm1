@@ -207,17 +207,30 @@ function Export-ClientProfile {
     $clientKey = Join-Path $Global:OVPN_CONFIG.CertPath "clients\$ClientName.key"
     $tlsAuth = Join-Path $Global:OVPN_CONFIG.CertPath "server\ta.key"
 
+    # Verify all required files exist
+    $missingFiles = @()
+    if (-not (Test-Path $caCert)) { $missingFiles += "CA certificate" }
+    if (-not (Test-Path $clientCert)) { $missingFiles += "Client certificate" }
+    if (-not (Test-Path $clientKey)) { $missingFiles += "Client key" }
+    if (-not (Test-Path $tlsAuth)) { $missingFiles += "TLS-Auth key" }
+    
+    if ($missingFiles.Count -gt 0) {
+        throw "Missing required files: $($missingFiles -join ', '). Please run installation first or regenerate server certificates."
+    }
+
     # Get server configuration
     $serverConfig = Get-ServerConfiguration
     if (-not $serverConfig) {
-        Write-Log "Warning: Server configuration not found. Using defaults." -Level Warning
+        Write-Log "Warning: Server configuration not found in database. Using defaults." -Level Warning
         $serverHost = Get-ServerHostname
         $serverPort = 1194
         $serverProto = "udp"
+        $splitTunnel = $true
     } else {
         $serverHost = $serverConfig.Hostname
         $serverPort = $serverConfig.Port
         $serverProto = $serverConfig.Protocol
+        $splitTunnel = $serverConfig.SplitTunnel
     }
 
     # Read certificate contents
@@ -226,12 +239,24 @@ function Export-ClientProfile {
     $clientKeyContent = Get-Content $clientKey -Raw
     $tlsAuthContent = Get-Content $tlsAuth -Raw
 
+    # Build routing configuration based on split tunnel setting
+    $routingDirective = if ($splitTunnel) {
+        "# Split tunnel: Only VPN subnet traffic routed through VPN"
+    } else {
+        @"
+# Full tunnel: All traffic routed through VPN
+redirect-gateway def1 bypass-dhcp
+"@
+    }
+
     # Create profile
     $profileContent = @"
 ##############################################
 # OpenVPN Client Configuration
 # Client: $ClientName
+# Server: $serverHost
 # Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+# Mode: $(if ($splitTunnel) { 'Split Tunnel' } else { 'Full Tunnel' })
 ##############################################
 
 client
@@ -243,9 +268,24 @@ nobind
 persist-key
 persist-tun
 remote-cert-tls server
+
+$routingDirective
+
+# Security
 cipher AES-256-GCM
 auth SHA256
+key-direction 1
+
+# Compression
+comp-lzo
+
+# Logging
 verb 3
+mute 20
+
+# Windows-specific
+windows-driver wintun
+block-outside-dns
 
 <ca>
 $caCertContent
@@ -262,7 +302,6 @@ $clientKeyContent
 <tls-auth>
 $tlsAuthContent
 </tls-auth>
-key-direction 1
 "@
 
     $profileContent | Out-File -FilePath $profilePath -Encoding utf8
@@ -280,7 +319,7 @@ key-direction 1
     }
 
     Write-Log "Client profile exported: $profilePath" -Level Success
-    return $profilePath
+    Write-Host $profilePath -ForegroundColor Green
 }
 
 function Get-ClientList {
