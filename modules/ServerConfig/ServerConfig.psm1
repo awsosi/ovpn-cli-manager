@@ -37,28 +37,6 @@ function Invoke-ServerCommand {
     }
 }
 
-function New-DefaultServerConfig {
-    [CmdletBinding()]
-    param(
-        [switch]$Quickstart
-    )
-
-    Write-Log "Creating default server configuration..." -Level Info
-    
-    $config = @{
-        Port = 1194
-        Protocol = 'udp'
-        Subnet = '10.8.0.0'
-        Netmask = '255.255.255.0'
-        DNS = @('1.1.1.1', '1.0.0.1')
-        PushRoutes = @()
-        LogLevel = 3
-        MaxClients = 100
-    }
-    
-    Set-ServerConfiguration -Config $config -Quickstart:$Quickstart
-}
-
 function Set-ServerConfiguration {
     [CmdletBinding()]
     param(
@@ -101,6 +79,104 @@ function Set-ServerConfiguration {
     
     Write-Log "Server configured successfully!" -Level Success
     Write-Log "Start the server with: ovpn-mgmt.ps1 server start" -Level Info
+}
+
+function Save-ServerConfiguration {
+    [CmdletBinding()]
+    param(
+        [hashtable]$Config
+    )
+
+    try {
+        $dbPath = $Global:OVPN_CONFIG.DatabasePath
+        
+        # Import PSSQLite if not already loaded
+        if (-not (Get-Module -Name PSSQLite)) {
+            Import-Module PSSQLite -ErrorAction Stop
+        }
+
+        # The existing schema uses config_key/config_value pairs
+        # Convert arrays to JSON strings
+        $dnsJson = $Config.DNS | ConvertTo-Json -Compress
+        $routesJson = if ($Config.PushRoutes) { $Config.PushRoutes | ConvertTo-Json -Compress } else { '[]' }
+        $hostname = Get-ServerHostname
+        
+        # Save each config item as a key-value pair
+        $configItems = @{
+            'hostname' = $hostname
+            'port' = $Config.Port.ToString()
+            'protocol' = $Config.Protocol
+            'subnet' = $Config.Subnet
+            'netmask' = $Config.Netmask
+            'dns' = $dnsJson
+            'log_level' = $Config.LogLevel.ToString()
+            'max_clients' = $Config.MaxClients.ToString()
+            'push_routes' = $routesJson
+        }
+        
+        foreach ($key in $configItems.Keys) {
+            $upsertQuery = @"
+INSERT INTO server_config (config_key, config_value, updated_at)
+VALUES (@key, @value, datetime('now'))
+ON CONFLICT(config_key) DO UPDATE SET 
+    config_value = @value,
+    updated_at = datetime('now');
+"@
+            
+            $params = @{
+                key = $key
+                value = $configItems[$key]
+            }
+            
+            Invoke-SqliteQuery -DataSource $dbPath -Query $upsertQuery -SqlParameters $params
+        }
+        
+        Write-Log "Server configuration saved to database" -Level Info
+    }
+    catch {
+        Write-Log "Failed to save server configuration to database: $_" -Level Warning
+    }
+}
+
+function Get-ServerConfiguration {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $dbPath = $Global:OVPN_CONFIG.DatabasePath
+        
+        if (-not (Test-Path $dbPath)) {
+            return $null
+        }
+        
+        # Import PSSQLite if not already loaded
+        if (-not (Get-Module -Name PSSQLite)) {
+            Import-Module PSSQLite -ErrorAction Stop
+        }
+
+        $query = "SELECT * FROM server_config WHERE id = 1;"
+        $result = Invoke-SqliteQuery -DataSource $dbPath -Query $query
+        
+        if ($result) {
+            return @{
+                Hostname = $result.hostname
+                Port = $result.port
+                Protocol = $result.protocol
+                Subnet = $result.subnet
+                Netmask = $result.netmask
+                DNS = $result.dns | ConvertFrom-Json
+                LogLevel = $result.log_level
+                MaxClients = $result.max_clients
+                PushRoutes = $result.push_routes | ConvertFrom-Json
+            }
+        }
+        
+        return $null
+    }
+    catch {
+        Write-Log "Failed to retrieve server configuration: $_" -Level Warning
+        return $null
+    }
 }
 
 function New-ServerConfig {
@@ -160,248 +236,26 @@ cipher AES-256-GCM
 auth SHA256
 tls-cipher TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384
 
-# Certificate Revocation
-crl-verify "$certPath\crl\crl.pem"
-
-# Compression (disabled for security, but negotiated)
-compress lz4-v2
-push "compress lz4-v2"
-
-# Privileges
-user "NT AUTHORITY\NETWORK SERVICE"
+# Compression
+comp-lzo
 
 # Logging
 verb $($Config.LogLevel)
 status openvpn-status.log
 log-append openvpn.log
-mute 20
 
 # Performance
-sndbuf 393216
-rcvbuf 393216
-push "sndbuf 393216"
-push "rcvbuf 393216"
-fast-io
+sndbuf 0
+rcvbuf 0
 
-# Prevent DNS leaks on client
-push "block-outside-dns"
-push "register-dns"
-
-# Scripting
-script-security 2
-
-# Windows-specific
-windows-driver wintun
+# Permissions
+user nobody
+group nogroup
+persist-key
+persist-tun
 "@
 
     return $serverConf
-}
-
-function Set-FirewallRules {
-    [CmdletBinding()]
-    param(
-        [int]$Port,
-        [string]$Protocol
-    )
-
-    Write-Log "Configuring Windows Firewall rules..." -Level Info
-    
-    $ruleName = "OpenVPN Server - Port $Port ($Protocol)"
-    
-    # Remove existing rule if present
-    $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-    if ($existing) {
-        Remove-NetFirewallRule -DisplayName $ruleName
-        Write-Log "Removed existing firewall rule" -Level Debug
-    }
-    
-    # Create new rule
-    $params = @{
-        DisplayName = $ruleName
-        Direction = 'Inbound'
-        Protocol = $Protocol.ToUpper()
-        LocalPort = $Port
-        Action = 'Allow'
-        Profile = 'Any'
-        Enabled = 'True'
-        Description = "Allow OpenVPN server traffic on port $Port/$Protocol"
-    }
-    
-    New-NetFirewallRule @params | Out-Null
-    Write-Log "Firewall rule created: $ruleName" -Level Success
-}
-
-function Start-OpenVPNService {
-    [CmdletBinding()]
-    param()
-
-    Write-Log "Starting OpenVPN service..." -Level Info
-    
-    $serviceName = "OpenVPNService"
-    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    
-    if (-not $service) {
-        # Register service if not exists
-        Register-OpenVPNService
-        $service = Get-Service -Name $serviceName
-    }
-    
-    if ($service.Status -eq 'Running') {
-        Write-Log "OpenVPN service is already running" -Level Info
-        return
-    }
-    
-    Start-Service -Name $serviceName
-    Start-Sleep -Seconds 2
-    
-    $service = Get-Service -Name $serviceName
-    if ($service.Status -eq 'Running') {
-        Write-Log "OpenVPN service started successfully" -Level Success
-    } else {
-        throw "Failed to start OpenVPN service. Check logs for details."
-    }
-}
-
-function Stop-OpenVPNService {
-    [CmdletBinding()]
-    param()
-
-    Write-Log "Stopping OpenVPN service..." -Level Info
-    
-    $serviceName = "OpenVPNService"
-    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    
-    if (-not $service) {
-        Write-Log "OpenVPN service not found" -Level Warning
-        return
-    }
-    
-    if ($service.Status -ne 'Running') {
-        Write-Log "OpenVPN service is not running" -Level Info
-        return
-    }
-    
-    Stop-Service -Name $serviceName -Force
-    Start-Sleep -Seconds 2
-    
-    $service = Get-Service -Name $serviceName
-    if ($service.Status -eq 'Stopped') {
-        Write-Log "OpenVPN service stopped successfully" -Level Success
-    } else {
-        throw "Failed to stop OpenVPN service"
-    }
-}
-
-function Restart-OpenVPNService {
-    [CmdletBinding()]
-    param()
-
-    Write-Log "Restarting OpenVPN service..." -Level Info
-    Stop-OpenVPNService
-    Start-Sleep -Seconds 1
-    Start-OpenVPNService
-}
-
-function Get-OpenVPNServiceStatus {
-    [CmdletBinding()]
-    param()
-
-    $serviceName = "OpenVPNService"
-    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    
-    if (-not $service) {
-        Write-Host "`nOpenVPN service is NOT registered" -ForegroundColor Red
-        return
-    }
-    
-    $statusColor = switch ($service.Status) {
-        'Running' { 'Green' }
-        'Stopped' { 'Red' }
-        default { 'Yellow' }
-    }
-    
-    Write-Host "`n$('='*60)" -ForegroundColor Cyan
-    Write-Host "OPENVPN SERVICE STATUS" -ForegroundColor Cyan
-    Write-Host "$('='*60)" -ForegroundColor Cyan
-    Write-Host "Service Name : $($service.Name)"
-    Write-Host "Display Name : $($service.DisplayName)"
-    Write-Host "Status       : $($service.Status)" -ForegroundColor $statusColor
-    Write-Host "Start Type   : $($service.StartType)"
-    
-    # Get connected clients
-    $statusFile = Join-Path $Global:OVPN_CONFIG.ConfigPath "openvpn-status.log"
-    if (Test-Path $statusFile) {
-        $content = Get-Content $statusFile
-        $clients = $content | Where-Object { $_ -match "^CLIENT_LIST" } | Measure-Object
-        Write-Host "Clients      : $($clients.Count) connected"
-    }
-    
-    Write-Host "$('='*60)`n" -ForegroundColor Cyan
-}
-
-function Register-OpenVPNService {
-    [CmdletBinding()]
-    param()
-
-    Write-Log "Registering OpenVPN as Windows Service..." -Level Info
-    
-    $openvpnExe = "C:\Program Files\OpenVPN\bin\openvpn.exe"
-    $configFile = Join-Path $Global:OVPN_CONFIG.ConfigPath "server.ovpn"
-    
-    if (-not (Test-Path $openvpnExe)) {
-        throw "OpenVPN executable not found: $openvpnExe"
-    }
-    
-    if (-not (Test-Path $configFile)) {
-        throw "Server configuration not found: $configFile. Run 'server config' first."
-    }
-    
-    # Use sc.exe to create service
-    $arguments = @(
-        "create"
-        "OpenVPNService"
-        "binPath= `"$openvpnExe --config `"$configFile`" --service`""
-        "start= auto"
-        "DisplayName= `"OpenVPN Server`""
-        "depend= Dhcp"
-    )
-    
-    $result = & sc.exe $arguments 2>&1
-    
-    if ($LASTEXITCODE -ne 0 -and $result -notmatch "already exists") {
-        throw "Failed to register service: $result"
-    }
-    
-    Write-Log "OpenVPN service registered successfully" -Level Success
-}
-
-function Show-OpenVPNLogs {
-    [CmdletBinding()]
-    param(
-        [int]$Lines = 50
-    )
-
-    $logPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "openvpn.log"
-    
-    if (-not (Test-Path $logPath)) {
-        Write-Log "Log file not found: $logPath" -Level Warning
-        return
-    }
-    
-    Write-Host "`n$('='*80)" -ForegroundColor Cyan
-    Write-Host "OPENVPN SERVER LOGS (Last $Lines lines)" -ForegroundColor Cyan
-    Write-Host "$('='*80)`n" -ForegroundColor Cyan
-    
-    Get-Content $logPath -Tail $Lines | ForEach-Object {
-        $color = 'White'
-        if ($_ -match 'ERROR|FATAL') { $color = 'Red' }
-        elseif ($_ -match 'WARNING|WARN') { $color = 'Yellow' }
-        elseif ($_ -match 'Initialization Sequence Completed|CONNECTED') { $color = 'Green' }
-        
-        Write-Host $_ -ForegroundColor $color
-    }
-    
-    Write-Host "`n$('='*80)`n" -ForegroundColor Cyan
 }
 
 function Convert-ServerArguments {
@@ -410,29 +264,28 @@ function Convert-ServerArguments {
         [string[]]$Arguments
     )
 
-    $config = @{
-        Port = 1194
-        Protocol = 'udp'
-        Subnet = '10.8.0.0'
-        Netmask = '255.255.255.0'
-        DNS = @('1.1.1.1', '1.0.0.1')
-        PushRoutes = @()
-        LogLevel = 3
-        MaxClients = 100
-    }
+    $config = @{}
     
     for ($i = 0; $i -lt $Arguments.Count; $i++) {
         switch ($Arguments[$i]) {
             '--port' { $config.Port = [int]$Arguments[++$i] }
-            '--protocol' { $config.Protocol = $Arguments[++$i] }
+            '--proto' { $config.Protocol = $Arguments[++$i] }
             '--subnet' { $config.Subnet = $Arguments[++$i] }
-            '--netmask' { $config.Netmask = $Arguments[++$i] }
             '--dns' { $config.DNS = $Arguments[++$i] -split ',' }
-            '--push-route' { $config.PushRoutes += $Arguments[++$i] }
-            '--log-level' { $config.LogLevel = [int]$Arguments[++$i] }
             '--max-clients' { $config.MaxClients = [int]$Arguments[++$i] }
         }
     }
+    
+    # Set defaults for missing values
+    if (-not $config.Port) { $config.Port = 1194 }
+    if (-not $config.Protocol) { $config.Protocol = 'udp' }
+    if (-not $config.Subnet) { $config.Subnet = '10.8.0.0' }
+    if (-not $config.DNS) { $config.DNS = @('1.1.1.1', '1.0.0.1') }
+    if (-not $config.MaxClients) { $config.MaxClients = 100 }
+    
+    $config.Netmask = '255.255.255.0'
+    $config.LogLevel = 3
+    $config.PushRoutes = @()
     
     return $config
 }
@@ -512,4 +365,189 @@ function Show-ServerConfiguration {
     Write-Host "$('='*60)`n" -ForegroundColor Cyan
 }
 
-Export-ModuleMember -Function Invoke-ServerCommand, New-DefaultServerConfig, Start-OpenVPNService, Stop-OpenVPNService, Restart-OpenVPNService, Get-OpenVPNServiceStatus
+function Get-ServerHostname {
+    [CmdletBinding()]
+    param()
+    
+    try {
+        $hostname = [System.Net.Dns]::GetHostName()
+        $fqdn = [System.Net.Dns]::GetHostEntry($hostname).HostName
+        return $fqdn
+    }
+    catch {
+        return $env:COMPUTERNAME
+    }
+}
+
+function Set-FirewallRules {
+    [CmdletBinding()]
+    param(
+        [int]$Port = 1194,
+        [string]$Protocol = 'udp'
+    )
+
+    Write-Log "Configuring Windows Firewall rules..." -Level Info
+    
+    $ruleName = "OpenVPN Server - Port $Port ($Protocol)"
+    
+    $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+    
+    if ($existingRule) {
+        Write-Log "Firewall rule already exists: $ruleName" -Level Info
+        return
+    }
+    
+    try {
+        $null = New-NetFirewallRule `
+            -DisplayName $ruleName `
+            -Direction Inbound `
+            -Protocol $Protocol.ToUpper() `
+            -LocalPort $Port `
+            -Action Allow `
+            -Profile Any `
+            -ErrorAction Stop
+        
+        Write-Log "Firewall rule created: $ruleName" -Level Success
+    }
+    catch {
+        Write-Log "Failed to create firewall rule: $_" -Level Error
+        throw
+    }
+}
+
+function Start-OpenVPNService {
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`nStarting OpenVPN service..." -ForegroundColor Cyan
+    
+    $serviceName = "OpenVPNService"
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    
+    if (-not $service) {
+        Write-Log "OpenVPN service not found. Please install OpenVPN first." -Level Error
+        return
+    }
+    
+    if ($service.Status -eq 'Running') {
+        Write-Log "OpenVPN service is already running" -Level Info
+        return
+    }
+    
+    try {
+        Start-Service -Name $serviceName -ErrorAction Stop
+        Write-Log "OpenVPN service started successfully" -Level Success
+    }
+    catch {
+        Write-Log "Failed to start OpenVPN service: $_" -Level Error
+        throw
+    }
+}
+
+function Stop-OpenVPNService {
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`nStopping OpenVPN service..." -ForegroundColor Cyan
+    
+    $serviceName = "OpenVPNService"
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    
+    if (-not $service) {
+        Write-Log "OpenVPN service not found" -Level Error
+        return
+    }
+    
+    if ($service.Status -eq 'Stopped') {
+        Write-Log "OpenVPN service is already stopped" -Level Info
+        return
+    }
+    
+    try {
+        Stop-Service -Name $serviceName -ErrorAction Stop
+        Write-Log "OpenVPN service stopped successfully" -Level Success
+    }
+    catch {
+        Write-Log "Failed to stop OpenVPN service: $_" -Level Error
+        throw
+    }
+}
+
+function Restart-OpenVPNService {
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`nRestarting OpenVPN service..." -ForegroundColor Cyan
+    
+    Stop-OpenVPNService
+    Start-Sleep -Seconds 2
+    Start-OpenVPNService
+}
+
+function Get-OpenVPNServiceStatus {
+    [CmdletBinding()]
+    param()
+
+    $serviceName = "OpenVPNService"
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    
+    if (-not $service) {
+        Write-Host "`nOpenVPN Service: NOT INSTALLED" -ForegroundColor Red
+        return
+    }
+    
+    $statusColor = switch ($service.Status) {
+        'Running' { 'Green' }
+        'Stopped' { 'Red' }
+        default { 'Yellow' }
+    }
+    
+    Write-Host "`n$('='*60)" -ForegroundColor Cyan
+    Write-Host "OPENVPN SERVICE STATUS" -ForegroundColor Cyan
+    Write-Host "$('='*60)" -ForegroundColor Cyan
+    Write-Host "Service Name : $($service.Name)"
+    Write-Host "Display Name : $($service.DisplayName)"
+    Write-Host "Status       : " -NoNewline
+    Write-Host "$($service.Status)" -ForegroundColor $statusColor
+    Write-Host "Start Type   : $($service.StartType)"
+    Write-Host "$('='*60)`n" -ForegroundColor Cyan
+}
+
+function Show-OpenVPNLogs {
+    [CmdletBinding()]
+    param(
+        [int]$Lines = 50
+    )
+
+    $logPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "openvpn.log"
+    
+    if (-not (Test-Path $logPath)) {
+        Write-Log "Log file not found: $logPath" -Level Warning
+        return
+    }
+    
+    Write-Host "`n$('='*60)" -ForegroundColor Cyan
+    Write-Host "OPENVPN LOGS (Last $Lines lines)" -ForegroundColor Cyan
+    Write-Host "$('='*60)`n" -ForegroundColor Cyan
+    
+    Get-Content -Path $logPath -Tail $Lines | ForEach-Object {
+        Write-Host $_
+    }
+    
+    Write-Host "`n$('='*60)`n" -ForegroundColor Cyan
+}
+
+# Export all functions
+Export-ModuleMember -Function @(
+    'Invoke-ServerCommand',
+    'Set-ServerConfiguration',
+    'Save-ServerConfiguration',
+    'Get-ServerConfiguration',
+    'New-ServerConfig',
+    'Start-OpenVPNService',
+    'Stop-OpenVPNService',
+    'Restart-OpenVPNService',
+    'Get-OpenVPNServiceStatus',
+    'Show-OpenVPNLogs',
+    'Show-ServerConfiguration'
+)

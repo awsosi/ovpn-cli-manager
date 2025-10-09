@@ -1,77 +1,25 @@
 <#
 .SYNOPSIS
-    OpenVPN Management Suite for Windows Server 2025
+    OpenVPN Management Tool for Windows Server 2025
 
 .DESCRIPTION
-    Comprehensive CLI tool for installing, configuring, and managing OpenVPN Server
-    on Windows Server 2025 with integrated Certificate Authority and client management.
-
-.PARAMETER Command
-    Main command to execute: install, server, client, security, backup
-
-.PARAMETER SubCommand
-    Subcommand for main commands (e.g., 'config' for 'server config')
-
-.PARAMETER Quickstart
-    Enable quickstart mode with simplified prompts and extended key lifetimes
-
-.PARAMETER Force
-    Force overwrite of existing configurations
-
-.PARAMETER Verbose
-    Enable verbose logging output
-
-.PARAMETER Debug
-    Enable debug-level logging
-
-.EXAMPLE
-    .\ovpn-mgmt.ps1 install
-    .\ovpn-mgmt.ps1 install -Quickstart
-    .\ovpn-mgmt.ps1 server config -Port 1194 -Protocol udp
-    .\ovpn-mgmt.ps1 client create john-laptop
-    .\ovpn-mgmt.ps1 client revoke john-laptop
-    .\ovpn-mgmt.ps1 client list
-    .\ovpn-mgmt.ps1 security renew-ca
-    .\ovpn-mgmt.ps1 backup create
-
-.NOTES
-    Version: 1.0.0
-    Author: DevOps Engineering Team
-    Requires: PowerShell Core 7.4+, Windows Server 2025
+    CLI tool for managing OpenVPN server installation, configuration, and client certificates.
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('install', 'server', 'client', 'security', 'backup', 'status', 'help')]
+    [ValidateSet('install', 'server', 'client', 'status', 'help')]
     [string]$Command,
 
     [Parameter(Position = 1)]
     [string]$SubCommand,
 
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Arguments,
+
     [switch]$Quickstart,
-    [switch]$Force,
-    
-    # Server config parameters
-    [int]$Port,
-    [ValidateSet('udp', 'tcp')]
-    [string]$Protocol,
-    [string]$Subnet,
-    [string]$Netmask,
-    [string[]]$DNS,
-    [string[]]$PushRoute,
-    [ValidateRange(0, 11)]
-    [int]$LogLevel,
-    [int]$MaxClients,
-    [switch]$Show,
-    
-    # Client parameters
-    [string]$ClientName,
-    [switch]$All,
-    
-    # Backup/Log parameters
-    [int]$Lines = 50,
-    [string]$BackupName
+    [switch]$Force
 )
 
 # Global Configuration
@@ -88,236 +36,182 @@ $Global:OVPN_CONFIG = @{
     RequiredModules   = @('PSSQLite')
 }
 
+# Initialize global paths
+function Initialize-GlobalPaths {
+    # Find OpenSSL
+    $opensslPaths = @(
+        "C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
+        "C:\Program Files\OpenSSL-Win32\bin\openssl.exe",
+        "C:\OpenSSL-Win64\bin\openssl.exe",
+        "C:\Program Files\OpenVPN\bin\openssl.exe"
+    )
+    
+    foreach ($path in $opensslPaths) {
+        if (Test-Path $path) {
+            $Global:OPENSSL_PATH = $path
+            break
+        }
+    }
+    
+    # Try to find openssl.exe in PATH
+    if (-not $Global:OPENSSL_PATH) {
+        $opensslCmd = Get-Command openssl.exe -ErrorAction SilentlyContinue
+        if ($opensslCmd) {
+            $Global:OPENSSL_PATH = $opensslCmd.Source
+        }
+    }
+    
+    # Initialize log file
+    $logDir = $Global:OVPN_CONFIG.LogPath
+    if (-not (Test-Path $logDir)) {
+        New-Item -Path $logDir -ItemType Directory -Force | Out-Null
+    }
+    $Global:LOG_FILE = Join-Path $logDir "ovpn-mgmt-$(Get-Date -Format 'yyyy-MM-dd').log"
+}
+
+# Initialize paths before loading modules
+Initialize-GlobalPaths
+
 # Import all modules with error handling
 $ModulePath = Join-Path $PSScriptRoot "modules"
-$modulesLoaded = 0
+$modulesLoaded = @()
+$moduleErrors = @()
 
 if (Test-Path $ModulePath) {
-    Write-Verbose "Loading modules from: $ModulePath"
-    
-    # Get all .psm1 files recursively
     $moduleFiles = Get-ChildItem -Path $ModulePath -Filter "*.psm1" -Recurse -ErrorAction SilentlyContinue
     
     if ($moduleFiles) {
         foreach ($moduleFile in $moduleFiles) {
             try {
                 Import-Module $moduleFile.FullName -Force -ErrorAction Stop
-                Write-Verbose "✓ Loaded module: $($moduleFile.Name)"
-                $modulesLoaded++
+                $modulesLoaded += $moduleFile.BaseName
+                Write-Verbose "Loaded module: $($moduleFile.BaseName)"
             }
             catch {
-                Write-Warning "Failed to load module $($moduleFile.Name): $_"
+                $moduleErrors += "$($moduleFile.BaseName): $_"
+                Write-Verbose "Failed to load module $($moduleFile.BaseName): $_"
             }
+        }
+    }
+}
+
+# Main command dispatcher
+try {
+    switch ($Command.ToLower()) {
+        'install' {
+            if (-not (Get-Command -Name Invoke-Installation -ErrorAction SilentlyContinue)) {
+                Write-Error "Installer module not loaded. Please check modules directory."
+                exit 1
+            }
+            Invoke-Installation -Quickstart:$Quickstart -Force:$Force
         }
         
-        if ($modulesLoaded -eq 0) {
-            Write-Warning "No modules were successfully loaded from $ModulePath"
-        }
-        else {
-            Write-Verbose "Successfully loaded $modulesLoaded module(s)"
-        }
-    }
-    else {
-        Write-Warning "No module files (.psm1) found in $ModulePath"
-    }
-}
-else {
-    Write-Warning "Module directory not found: $ModulePath"
-    Write-Host "`nPlease ensure the following directory structure exists:" -ForegroundColor Yellow
-    Write-Host "  $PSScriptRoot\modules\" -ForegroundColor Cyan
-    Write-Host "    ├── Installer\" -ForegroundColor Cyan
-    Write-Host "    ├── Security\" -ForegroundColor Cyan
-    Write-Host "    ├── ClientManagement\" -ForegroundColor Cyan
-    Write-Host "    ├── ServerConfig\" -ForegroundColor Cyan
-    Write-Host "    ├── Database\" -ForegroundColor Cyan
-    Write-Host "    └── Utils\" -ForegroundColor Cyan
-    exit 1
-}
-
-# Main Script Logic
-try {
-    # Initialize logging if utils module is loaded
-    if (Get-Command Initialize-Logging -ErrorAction SilentlyContinue) {
-        Initialize-Logging
-    }
-
-    switch ($Command) {
-        'install' {
-            Write-Host "`nOpenVPN Management Suite - Installation" -ForegroundColor Cyan
-            Write-Host "========================================`n" -ForegroundColor Cyan
-            
-            if (Get-Command Start-OpenVPNInstallation -ErrorAction SilentlyContinue) {
-                Start-OpenVPNInstallation -Quickstart:$Quickstart -Force:$Force
-            }
-            else {
-                throw "Installation module not loaded. Ensure modules are in the 'modules' directory."
-            }
-        }
-
         'server' {
             if (-not $SubCommand) {
-                Write-Host "`nAvailable server subcommands:" -ForegroundColor Yellow
-                Write-Host "  config    - Configure OpenVPN server"
-                Write-Host "  start     - Start OpenVPN service"
-                Write-Host "  stop      - Stop OpenVPN service"
-                Write-Host "  restart   - Restart OpenVPN service"
-                Write-Host "  status    - Show server status"
-                Write-Host "  logs      - Display server logs"
-                return
+                Write-Error "Server subcommand required. Use: start, stop, restart, status, logs, config"
+                exit 1
             }
-
-            switch ($SubCommand) {
-                'config' {
-                    if ($Show) {
-                        Show-ServerConfiguration
-                    }
-                    else {
-                        $configParams = @{}
-                        if ($Port) { $configParams.Port = $Port }
-                        if ($Protocol) { $configParams.Protocol = $Protocol }
-                        if ($Subnet) { $configParams.Subnet = $Subnet }
-                        if ($Netmask) { $configParams.Netmask = $Netmask }
-                        if ($DNS) { $configParams.DNS = $DNS }
-                        if ($PushRoute) { $configParams.PushRoutes = $PushRoute }
-                        if ($LogLevel) { $configParams.LogLevel = $LogLevel }
-                        if ($MaxClients) { $configParams.MaxClients = $MaxClients }
-                        
-                        Set-OpenVPNServerConfig @configParams
-                    }
-                }
-                'start' {
-                    Start-OpenVPNService
-                }
-                'stop' {
-                    Stop-OpenVPNService
-                }
-                'restart' {
-                    Restart-OpenVPNService
-                }
-                'status' {
-                    Get-OpenVPNStatus
-                }
-                'logs' {
-                    Show-OpenVPNLogs -Lines $Lines
-                }
-                default {
-                    Write-Host "Unknown server subcommand: $SubCommand" -ForegroundColor Red
-                }
+            
+            if (-not (Get-Command -Name Invoke-ServerCommand -ErrorAction SilentlyContinue)) {
+                Write-Error "ServerConfig module not loaded. Please check modules directory."
+                exit 1
             }
+            
+            Invoke-ServerCommand -SubCommand $SubCommand -Arguments $Arguments -Quickstart:$Quickstart
         }
-
+        
         'client' {
             if (-not $SubCommand) {
-                Write-Host "`nAvailable client subcommands:" -ForegroundColor Yellow
-                Write-Host "  create    - Create new client certificate"
-                Write-Host "  revoke    - Revoke client certificate"
-                Write-Host "  list      - List all clients"
-                Write-Host "  show      - Show client details"
-                Write-Host "  export    - Export client configuration"
-                return
+                Write-Error "Client subcommand required. Use: create, revoke, list, export, show"
+                exit 1
             }
-
-            switch ($SubCommand) {
-                'create' {
-                    if (-not $ClientName) {
-                        $ClientName = Read-Host "Enter client name"
-                    }
-                    New-ClientCertificate -ClientName $ClientName -Quickstart:$Quickstart
-                }
-                'revoke' {
-                    if (-not $ClientName) {
-                        $ClientName = Read-Host "Enter client name to revoke"
-                    }
-                    Revoke-ClientCertificate -ClientName $ClientName
-                }
-                'list' {
-                    Get-ClientList -All:$All
-                }
-                'show' {
-                    if (-not $ClientName) {
-                        $ClientName = Read-Host "Enter client name"
-                    }
-                    Get-ClientDetails -ClientName $ClientName
-                }
-                'export' {
-                    if (-not $ClientName) {
-                        $ClientName = Read-Host "Enter client name"
-                    }
-                    Export-ClientProfile -ClientName $ClientName
-                }
-                default {
-                    Write-Host "Unknown client subcommand: $SubCommand" -ForegroundColor Red
-                }
+            
+            if (-not (Get-Command -Name Invoke-ClientCommand -ErrorAction SilentlyContinue)) {
+                Write-Error "Client module not loaded. Please check modules directory."
+                exit 1
             }
+            
+            Invoke-ClientCommand -SubCommand $SubCommand -Arguments $Arguments -Quickstart:$Quickstart
         }
-
-        'security' {
-            if (-not $SubCommand) {
-                Write-Host "`nAvailable security subcommands:" -ForegroundColor Yellow
-                Write-Host "  renew-ca    - Renew Certificate Authority"
-                Write-Host "  update-crl  - Update Certificate Revocation List"
-                Write-Host "  check       - Security status check"
-                return
-            }
-
-            switch ($SubCommand) {
-                'renew-ca' {
-                    Invoke-CARenewal
-                }
-                'update-crl' {
-                    Update-CRL
-                }
-                'check' {
-                    Get-SecurityStatus
-                }
-                default {
-                    Write-Host "Unknown security subcommand: $SubCommand" -ForegroundColor Red
-                }
-            }
-        }
-
-        'backup' {
-            if (-not $SubCommand) {
-                Write-Host "`nAvailable backup subcommands:" -ForegroundColor Yellow
-                Write-Host "  create    - Create new backup"
-                Write-Host "  restore   - Restore from backup"
-                Write-Host "  list      - List all backups"
-                return
-            }
-
-            switch ($SubCommand) {
-                'create' {
-                    New-SystemBackup -BackupName $BackupName
-                }
-                'restore' {
-                    if (-not $BackupName) {
-                        $BackupName = Read-Host "Enter backup name to restore"
-                    }
-                    Restore-SystemBackup -BackupName $BackupName
-                }
-                'list' {
-                    Get-BackupList
-                }
-                default {
-                    Write-Host "Unknown backup subcommand: $SubCommand" -ForegroundColor Red
-                }
-            }
-        }
-
+        
         'status' {
-            Get-SystemStatus
+            if (-not (Get-Command -Name Show-SystemStatus -ErrorAction SilentlyContinue)) {
+                Write-Error "Utils module not loaded. Please check modules directory."
+                exit 1
+            }
+            
+            Show-SystemStatus
         }
-
+        
         'help' {
-            Get-Help $MyInvocation.MyCommand.Path -Full
+            Show-Help
+        }
+        
+        default {
+            Write-Error "Unknown command: $Command"
+            Show-Help
+            exit 1
         }
     }
 }
 catch {
-    Write-Host "`n[ERROR] $($_.Exception.Message)" -ForegroundColor Red
-    if ($VerbosePreference -eq 'Continue' -or $DebugPreference -eq 'Continue') {
-        Write-Host "`nStack Trace:" -ForegroundColor Yellow
-        Write-Host $_.ScriptStackTrace -ForegroundColor Gray
-    }
+    Write-Host "[ERROR] Error executing command: $_" -ForegroundColor Red
+    Write-Error $_.Exception.Message
     exit 1
+}
+
+function Show-Help {
+    Write-Host @"
+
+OpenVPN Management Suite v$($Global:OVPN_CONFIG.Version)
+================================================================================
+
+USAGE:
+    ovpn-mgmt.ps1 <command> [subcommand] [arguments] [options]
+
+COMMANDS:
+    install                     Install OpenVPN and initialize PKI
+    server <subcommand>         Manage OpenVPN server
+    client <subcommand>         Manage client certificates
+    status                      Show system status
+    help                        Show this help message
+
+SERVER SUBCOMMANDS:
+    config                      Configure server settings
+    start                       Start OpenVPN service
+    stop                        Stop OpenVPN service
+    restart                     Restart OpenVPN service
+    status                      Show service status
+    logs [lines]                Show server logs (default: 50 lines)
+
+CLIENT SUBCOMMANDS:
+    create <name>               Create new client certificate
+    revoke <name>               Revoke client certificate
+    list                        List active clients
+    list --all                  List all clients (including revoked)
+    export <name>               Export client profile
+    show <name>                 Show client details
+
+OPTIONS:
+    -Quickstart                 Use extended key lifetimes (10 years)
+    -Force                      Force reinstallation
+    -Verbose                    Show verbose output
+
+EXAMPLES:
+    # Install OpenVPN
+    .\ovpn-mgmt.ps1 install
+
+    # Configure server
+    .\ovpn-mgmt.ps1 server config
+
+    # Create client
+    .\ovpn-mgmt.ps1 client create john-laptop
+
+    # List clients
+    .\ovpn-mgmt.ps1 client list
+
+    # Show status
+    .\ovpn-mgmt.ps1 status
+
+"@ -ForegroundColor Cyan
 }
