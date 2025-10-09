@@ -31,7 +31,7 @@ function Invoke-ServerCommand {
             Get-OpenVPNServiceStatus
         }
         'logs' {
-            $lineCount = if ($Arguments -and $Arguments[0]) { [int]$Arguments[0] } else { 50 }
+            $lineCount = if ($Arguments -and $Arguments[0] -match '^\d+$') { [int]$Arguments[0] } else { 50 }
             Show-OpenVPNLogs -Lines $lineCount
         }
     }
@@ -69,7 +69,7 @@ function Set-ServerConfiguration {
     $configPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "server.ovpn"
     $configContent | Out-File -FilePath $configPath -Encoding utf8
     
-    Write-Log "Server configuration written to: $configPath" -Level Success
+    Write-Host "`n[SUCCESS] Server configuration written to: $configPath" -ForegroundColor Green
     
     # Configure Windows Firewall
     Set-FirewallRules -Port $Config.Port -Protocol $Config.Protocol
@@ -77,8 +77,7 @@ function Set-ServerConfiguration {
     # Save configuration to database for later retrieval
     Save-ServerConfiguration -Config $Config
     
-    Write-Log "Server configured successfully!" -Level Success
-    Write-Log "Start the server with: ovpn-mgmt.ps1 server start" -Level Info
+    Write-Host "[INFO] Start the server with: ovpn-mgmt.ps1 server start" -ForegroundColor Cyan
 }
 
 function Save-ServerConfiguration {
@@ -131,10 +130,10 @@ ON CONFLICT(config_key) DO UPDATE SET
             Invoke-SqliteQuery -DataSource $dbPath -Query $upsertQuery -SqlParameters $params
         }
         
-        Write-Log "Server configuration saved to database" -Level Info
+        Write-Host "[INFO] Server configuration saved to database" -ForegroundColor Gray
     }
     catch {
-        Write-Log "Failed to save server configuration to database: $_" -Level Warning
+        Write-Warning "Failed to save server configuration to database: $_"
     }
 }
 
@@ -154,27 +153,40 @@ function Get-ServerConfiguration {
             Import-Module PSSQLite -ErrorAction Stop
         }
 
-        $query = "SELECT * FROM server_config WHERE id = 1;"
-        $result = Invoke-SqliteQuery -DataSource $dbPath -Query $query
+        # Query all config items
+        $query = "SELECT config_key, config_value FROM server_config;"
+        $results = Invoke-SqliteQuery -DataSource $dbPath -Query $query
         
-        if ($result) {
-            return @{
-                Hostname = $result.hostname
-                Port = $result.port
-                Protocol = $result.protocol
-                Subnet = $result.subnet
-                Netmask = $result.netmask
-                DNS = $result.dns | ConvertFrom-Json
-                LogLevel = $result.log_level
-                MaxClients = $result.max_clients
-                PushRoutes = $result.push_routes | ConvertFrom-Json
-            }
+        if (-not $results) {
+            return $null
         }
         
-        return $null
+        # Convert results to hashtable
+        $config = @{}
+        foreach ($row in $results) {
+            $config[$row.config_key] = $row.config_value
+        }
+        
+        if ($config.Count -eq 0) {
+            return $null
+        }
+        
+        # Parse the configuration
+        return @{
+            Hostname = $config['hostname']
+            Port = [int]$config['port']
+            Protocol = $config['protocol']
+            Subnet = $config['subnet']
+            Netmask = $config['netmask']
+            DNS = $config['dns'] -split ','
+            LogLevel = [int]$config['log_level']
+            MaxClients = [int]$config['max_clients']
+            PushRoutes = if ($config['push_routes']) { $config['push_routes'] -split ',' } else { @() }
+            SplitTunnel = [bool]::Parse($config['split_tunnel'])
+        }
     }
     catch {
-        Write-Log "Failed to retrieve server configuration: $_" -Level Warning
+        Write-Warning "Failed to retrieve server configuration: $_"
         return $null
     }
 }
@@ -189,11 +201,25 @@ function New-ServerConfig {
     $hostname = Get-ServerHostname
     $certPath = $Global:OVPN_CONFIG.CertPath
     
+    # Build routing directives based on split tunnel setting
+    $routingConfig = if ($Config.SplitTunnel) {
+        @"
+# Split Tunnel Configuration (only VPN subnet routed through VPN)
+# Internet traffic uses client's default gateway
+"@
+    } else {
+        @"
+# Full Tunnel Configuration (all traffic routed through VPN)
+push "redirect-gateway def1 bypass-dhcp"
+"@
+    }
+    
     $serverConf = @"
 ##############################################
 # OpenVPN Server Configuration
 # Server: $hostname
 # Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+# Mode: $(if ($Config.SplitTunnel) { 'Split Tunnel' } else { 'Full Tunnel' })
 ##############################################
 
 # Network Settings
@@ -206,7 +232,9 @@ topology subnet
 server $($Config.Subnet) $($Config.Netmask)
 ifconfig-pool-persist ipp.txt
 
-# Routes
+$routingConfig
+
+# Additional Routes
 $(if ($Config.PushRoutes) {
     $Config.PushRoutes | ForEach-Object { "push `"route $_`"" }
 })
@@ -215,6 +243,9 @@ $(if ($Config.PushRoutes) {
 $(if ($Config.DNS) {
     $Config.DNS | ForEach-Object { "push `"dhcp-option DNS $_`"" }
 })
+
+# DNS leak protection (Windows-specific)
+push "block-outside-dns"
 
 # Client Settings
 client-to-client
@@ -243,16 +274,18 @@ comp-lzo
 verb $($Config.LogLevel)
 status openvpn-status.log
 log-append openvpn.log
+mute 20
 
 # Performance
 sndbuf 0
 rcvbuf 0
 
 # Permissions
-user nobody
-group nogroup
 persist-key
 persist-tun
+
+# Windows-specific
+windows-driver wintun
 "@
 
     return $serverConf
@@ -270,9 +303,14 @@ function Convert-ServerArguments {
         switch ($Arguments[$i]) {
             '--port' { $config.Port = [int]$Arguments[++$i] }
             '--proto' { $config.Protocol = $Arguments[++$i] }
+            '--protocol' { $config.Protocol = $Arguments[++$i] }
             '--subnet' { $config.Subnet = $Arguments[++$i] }
+            '--netmask' { $config.Netmask = $Arguments[++$i] }
             '--dns' { $config.DNS = $Arguments[++$i] -split ',' }
             '--max-clients' { $config.MaxClients = [int]$Arguments[++$i] }
+            '--split-tunnel' { $config.SplitTunnel = $true }
+            '--full-tunnel' { $config.SplitTunnel = $false }
+            '--log-level' { $config.LogLevel = [int]$Arguments[++$i] }
         }
     }
     
@@ -280,11 +318,12 @@ function Convert-ServerArguments {
     if (-not $config.Port) { $config.Port = 1194 }
     if (-not $config.Protocol) { $config.Protocol = 'udp' }
     if (-not $config.Subnet) { $config.Subnet = '10.8.0.0' }
+    if (-not $config.Netmask) { $config.Netmask = '255.255.255.0' }
     if (-not $config.DNS) { $config.DNS = @('1.1.1.1', '1.0.0.1') }
     if (-not $config.MaxClients) { $config.MaxClients = 100 }
+    if (-not $config.ContainsKey('SplitTunnel')) { $config.SplitTunnel = $true }  # Default to split tunnel
+    if (-not $config.LogLevel) { $config.LogLevel = 3 }
     
-    $config.Netmask = '255.255.255.0'
-    $config.LogLevel = 3
     $config.PushRoutes = @()
     
     return $config
@@ -313,6 +352,9 @@ function Get-InteractiveServerConfig {
     
     $dns = Read-Host "DNS Servers (comma-separated, default: 1.1.1.1,1.0.0.1)"
     $config.DNS = if ($dns) { $dns -split ',' } else { @('1.1.1.1', '1.0.0.1') }
+    
+    $tunnel = Read-Host "Split tunnel? [yes/no] (default: yes - only VPN traffic routed)"
+    $config.SplitTunnel = if ($tunnel -eq 'no') { $false } else { $true }
     
     $config.LogLevel = 3
     $config.MaxClients = 100
@@ -347,7 +389,7 @@ function Show-ServerConfiguration {
     $config = Get-ServerConfiguration
     
     if (-not $config) {
-        Write-Log "No server configuration found. Run 'server config' first." -Level Warning
+        Write-Host "`nNo server configuration found. Run 'server config' first." -ForegroundColor Yellow
         return
     }
     
@@ -362,6 +404,7 @@ function Show-ServerConfiguration {
     Write-Host "DNS Servers  : $($config.DNS -join ', ')"
     Write-Host "Max Clients  : $($config.MaxClients)"
     Write-Host "Log Level    : $($config.LogLevel)"
+    Write-Host "Tunnel Mode  : $(if ($config.SplitTunnel) { 'Split Tunnel' } else { 'Full Tunnel' })"
     Write-Host "$('='*60)`n" -ForegroundColor Cyan
 }
 
@@ -386,14 +429,14 @@ function Set-FirewallRules {
         [string]$Protocol = 'udp'
     )
 
-    Write-Log "Configuring Windows Firewall rules..." -Level Info
+    Write-Host "`nConfiguring Windows Firewall rules..." -ForegroundColor Cyan
     
     $ruleName = "OpenVPN Server - Port $Port ($Protocol)"
     
     $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
     
     if ($existingRule) {
-        Write-Log "Firewall rule already exists: $ruleName" -Level Info
+        Write-Host "  [OK] Firewall rule already exists: $ruleName" -ForegroundColor Green
         return
     }
     
@@ -407,11 +450,10 @@ function Set-FirewallRules {
             -Profile Any `
             -ErrorAction Stop
         
-        Write-Log "Firewall rule created: $ruleName" -Level Success
+        Write-Host "  [OK] Firewall rule created: $ruleName" -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to create firewall rule: $_" -Level Error
-        throw
+        Write-Warning "Failed to create firewall rule: $_"
     }
 }
 
@@ -425,21 +467,21 @@ function Start-OpenVPNService {
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     
     if (-not $service) {
-        Write-Log "OpenVPN service not found. Please install OpenVPN first." -Level Error
+        Write-Host "[ERROR] OpenVPN service not found. Please install OpenVPN first." -ForegroundColor Red
         return
     }
     
     if ($service.Status -eq 'Running') {
-        Write-Log "OpenVPN service is already running" -Level Info
+        Write-Host "[INFO] OpenVPN service is already running" -ForegroundColor Green
         return
     }
     
     try {
         Start-Service -Name $serviceName -ErrorAction Stop
-        Write-Log "OpenVPN service started successfully" -Level Success
+        Write-Host "[SUCCESS] OpenVPN service started successfully" -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to start OpenVPN service: $_" -Level Error
+        Write-Host "[ERROR] Failed to start OpenVPN service: $_" -ForegroundColor Red
         throw
     }
 }
@@ -454,21 +496,21 @@ function Stop-OpenVPNService {
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     
     if (-not $service) {
-        Write-Log "OpenVPN service not found" -Level Error
+        Write-Host "[ERROR] OpenVPN service not found" -ForegroundColor Red
         return
     }
     
     if ($service.Status -eq 'Stopped') {
-        Write-Log "OpenVPN service is already stopped" -Level Info
+        Write-Host "[INFO] OpenVPN service is already stopped" -ForegroundColor Green
         return
     }
     
     try {
         Stop-Service -Name $serviceName -ErrorAction Stop
-        Write-Log "OpenVPN service stopped successfully" -Level Success
+        Write-Host "[SUCCESS] OpenVPN service stopped successfully" -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to stop OpenVPN service: $_" -Level Error
+        Write-Host "[ERROR] Failed to stop OpenVPN service: $_" -ForegroundColor Red
         throw
     }
 }
@@ -522,7 +564,8 @@ function Show-OpenVPNLogs {
     $logPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "openvpn.log"
     
     if (-not (Test-Path $logPath)) {
-        Write-Log "Log file not found: $logPath" -Level Warning
+        Write-Host "`nLog file not found: $logPath" -ForegroundColor Yellow
+        Write-Host "The log file will be created after the server starts." -ForegroundColor Gray
         return
     }
     
@@ -549,5 +592,6 @@ Export-ModuleMember -Function @(
     'Restart-OpenVPNService',
     'Get-OpenVPNServiceStatus',
     'Show-OpenVPNLogs',
-    'Show-ServerConfiguration'
+    'Show-ServerConfiguration',
+    'Get-ServerHostname'
 )

@@ -7,7 +7,7 @@ function Invoke-ClientCommand {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('create', 'revoke', 'list', 'export', 'show')]
+        [ValidateSet('create', 'revoke', 'list', 'export', 'show', 'delete')]
         [string]$SubCommand,
         
         [string[]]$Arguments,
@@ -26,6 +26,12 @@ function Invoke-ClientCommand {
                 throw "Client name required. Usage: client revoke <client-name>"
             }
             Revoke-ClientCertificate -ClientName $Arguments[0]
+        }
+        'delete' {
+            if ($Arguments.Count -lt 1) {
+                throw "Client name required. Usage: client delete <client-name>"
+            }
+            Remove-ClientCertificate -ClientName $Arguments[0]
         }
         'list' {
             Get-ClientList -IncludeRevoked:($Arguments -contains '--all')
@@ -55,7 +61,7 @@ function New-ClientCertificate {
         [switch]$Quickstart
     )
 
-    Write-Log "Creating client certificate for: $ClientName" -Level Info
+    Write-Host "`nCreating client certificate for: $ClientName" -ForegroundColor Cyan
     
     # Validate client name
     if (-not (Test-ClientNameValid -ClientName $ClientName)) {
@@ -70,11 +76,11 @@ function New-ClientCertificate {
             -SqlParameters @{ name = $ClientName }
         
         if ($existing) {
-            throw "Client '$ClientName' already exists. Use 'client revoke' first to recreate."
+            throw "Client '$ClientName' already exists. Use 'client delete $ClientName' first if you want to recreate it."
         }
     } catch {
         if ($_.Exception.Message -notmatch "already exists") {
-            Write-Log "Warning: Unable to check database: $_" -Level Warning
+            Write-Warning "Unable to check database: $_"
         } else {
             throw
         }
@@ -86,6 +92,7 @@ function New-ClientCertificate {
     $clientCert = Join-Path $clientPath "$ClientName.crt"
     $caKey = Join-Path $Global:OVPN_CONFIG.CertPath "ca\ca.key"
     $caCert = Join-Path $Global:OVPN_CONFIG.CertPath "ca\ca.crt"
+    $caPass = Join-Path $Global:OVPN_CONFIG.CertPath "ca\ca.pass"
 
     # Ensure directory exists
     if (-not (Test-Path $clientPath)) {
@@ -97,13 +104,11 @@ function New-ClientCertificate {
         throw "Client certificate files already exist for: $ClientName"
     }
 
-    Write-Host "`nGenerating client certificate for: $ClientName" -ForegroundColor Cyan
-
     # Set validity period
     $validityDays = if ($Quickstart) { 3650 } else { 365 }  # 10 years vs 1 year
 
     # Generate client private key
-    Write-Host "  [1/4] Creating client private key..." -ForegroundColor Cyan
+    Write-Host "  [1/5] Creating client private key..." -ForegroundColor Cyan
     $keyArgs = @(
         "genrsa"
         "-out", $clientKey
@@ -117,7 +122,7 @@ function New-ClientCertificate {
     }
 
     # Generate certificate signing request
-    Write-Host "  [2/4] Creating certificate signing request..." -ForegroundColor Cyan
+    Write-Host "  [2/5] Creating certificate signing request..." -ForegroundColor Cyan
     $commonName = "client-$ClientName-$(Get-Date -Format 'yyyyMMddHHmmss')"
     $csrArgs = @(
         "req"
@@ -134,31 +139,46 @@ function New-ClientCertificate {
     }
 
     # Sign the certificate with CA
-    Write-Host "  [3/4] Signing certificate with CA..." -ForegroundColor Cyan
-    $signArgs = @(
-        "x509"
-        "-req"
-        "-in", $clientCsr
-        "-CA", $caCert
-        "-CAkey", $caKey
-        "-CAcreateserial"
-        "-out", $clientCert
-        "-days", $validityDays
-    )
+    Write-Host "  [3/5] Signing certificate with CA..." -ForegroundColor Cyan
+    
+    # Read CA password with correct encoding
+    $password = [System.IO.File]::ReadAllText($caPass, [System.Text.UTF8Encoding]::new($false))
+    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
+    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
+    
+    try {
+        $signArgs = @(
+            "x509"
+            "-req"
+            "-in", $clientCsr
+            "-CA", $caCert
+            "-CAkey", $caKey
+            "-CAcreateserial"
+            "-out", $clientCert
+            "-days", $validityDays
+            "-passin", "file:$passTempFile"
+        )
 
-    $result = & $Global:OPENSSL_PATH $signArgs 2>&1
+        $result = & $Global:OPENSSL_PATH $signArgs 2>&1
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to sign certificate: $result"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to sign certificate: $result"
+        }
+    }
+    finally {
+        if (Test-Path $passTempFile) {
+            Remove-Item $passTempFile -Force
+        }
     }
 
     # Get serial number
+    Write-Host "  [4/5] Getting certificate serial number..." -ForegroundColor Cyan
     $serialArgs = @("x509", "-in", $clientCert, "-noout", "-serial")
     $serialOutput = & $Global:OPENSSL_PATH $serialArgs 2>&1
     $serialNumber = ($serialOutput -replace "serial=", "").Trim()
 
     # Add to database
-    Write-Host "  [4/4] Adding to database..." -ForegroundColor Cyan
+    Write-Host "  [5/5] Adding to database..." -ForegroundColor Cyan
     try {
         $expiresAt = (Get-Date).AddDays($validityDays).ToString("yyyy-MM-dd HH:mm:ss")
         
@@ -178,14 +198,14 @@ VALUES (@ClientName, @CommonName, @SerialNumber, @ExpiresAt, @CertPath, @KeyPath
 
         Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath -Query $query -SqlParameters $params
     } catch {
-        Write-Log "Warning: Failed to add client to database: $_" -Level Warning
+        Write-Warning "Failed to add client to database: $_"
     }
 
     # Generate client profile
-    Export-ClientProfile -ClientName $ClientName
+    $profilePath = Export-ClientProfile -ClientName $ClientName
 
     Write-Host "`n[SUCCESS] Client certificate created successfully!" -ForegroundColor Green
-    Write-Host "Profile saved to: $(Join-Path $Global:OVPN_CONFIG.BasePath "profiles\$ClientName.ovpn")" -ForegroundColor Gray
+    Write-Host "Profile: $profilePath" -ForegroundColor Gray
 }
 
 function Export-ClientProfile {
@@ -221,7 +241,7 @@ function Export-ClientProfile {
     # Get server configuration
     $serverConfig = Get-ServerConfiguration
     if (-not $serverConfig) {
-        Write-Log "Warning: Server configuration not found in database. Using defaults." -Level Warning
+        Write-Warning "Server configuration not found in database. Using defaults."
         $serverHost = Get-ServerHostname
         $serverPort = 1194
         $serverProto = "udp"
@@ -315,11 +335,11 @@ $tlsAuthContent
         }
         Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath -Query $query -SqlParameters $params
     } catch {
-        Write-Log "Warning: Failed to update profile path in database: $_" -Level Warning
+        Write-Warning "Failed to update profile path in database: $_"
     }
 
-    Write-Log "Client profile exported: $profilePath" -Level Success
-    Write-Host $profilePath -ForegroundColor Green
+    Write-Host "`n[SUCCESS] Client profile exported: $profilePath" -ForegroundColor Green
+    return $profilePath
 }
 
 function Get-ClientList {
@@ -372,7 +392,7 @@ function Revoke-ClientCertificate {
         [string]$ClientName
     )
 
-    Write-Log "Revoking client certificate: $ClientName" -Level Info
+    Write-Host "`nRevoking client certificate: $ClientName" -ForegroundColor Cyan
     
     try {
         Import-Module PSSQLite -ErrorAction Stop
@@ -387,7 +407,7 @@ function Revoke-ClientCertificate {
         }
         
         if ($client.is_revoked) {
-            Write-Log "Client '$ClientName' is already revoked" -Level Warning
+            Write-Host "[WARN] Client '$ClientName' is already revoked" -ForegroundColor Yellow
             return
         }
         
@@ -401,10 +421,64 @@ WHERE client_name = @name;
         Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath `
             -Query $query -SqlParameters @{ name = $ClientName }
         
-        Write-Log "Client '$ClientName' revoked successfully" -Level Success
+        Write-Host "[SUCCESS] Client '$ClientName' revoked successfully" -ForegroundColor Green
+        Write-Host "Note: Client can now be deleted and recreated if needed" -ForegroundColor Gray
     }
     catch {
         throw "Failed to revoke client: $_"
+    }
+}
+
+function Remove-ClientCertificate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ClientName
+    )
+
+    Write-Host "`nDeleting client: $ClientName" -ForegroundColor Cyan
+    
+    try {
+        Import-Module PSSQLite -ErrorAction Stop
+        
+        # Check if client exists
+        $client = Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath `
+            -Query "SELECT * FROM clients WHERE client_name = @name;" `
+            -SqlParameters @{ name = $ClientName }
+        
+        if (-not $client) {
+            throw "Client '$ClientName' not found"
+        }
+        
+        # Delete certificate files
+        $clientPath = Join-Path $Global:OVPN_CONFIG.CertPath "clients"
+        $filesToDelete = @(
+            (Join-Path $clientPath "$ClientName.key"),
+            (Join-Path $clientPath "$ClientName.crt"),
+            (Join-Path $clientPath "$ClientName.csr")
+        )
+        
+        foreach ($file in $filesToDelete) {
+            if (Test-Path $file) {
+                Remove-Item $file -Force
+                Write-Host "  Deleted: $(Split-Path $file -Leaf)" -ForegroundColor Gray
+            }
+        }
+        
+        # Delete profile
+        $profilePath = Join-Path $Global:OVPN_CONFIG.BasePath "profiles\$ClientName.ovpn"
+        if (Test-Path $profilePath) {
+            Remove-Item $profilePath -Force
+            Write-Host "  Deleted: $ClientName.ovpn" -ForegroundColor Gray
+        }
+        
+        # Delete from database
+        Remove-ClientFromDatabase -ClientName $ClientName
+        
+        Write-Host "[SUCCESS] Client '$ClientName' deleted successfully" -ForegroundColor Green
+    }
+    catch {
+        throw "Failed to delete client: $_"
     }
 }
 
@@ -461,5 +535,6 @@ Export-ModuleMember -Function @(
     'Export-ClientProfile',
     'Get-ClientList',
     'Revoke-ClientCertificate',
+    'Remove-ClientCertificate',
     'Show-ClientDetails'
 )

@@ -1,6 +1,6 @@
 ################################################################################
 # modules/Utils/Logging.psm1
-# Logging Utilities
+# Logging and Utility Functions
 ################################################################################
 
 $Global:LOG_FILE = $null
@@ -49,7 +49,7 @@ function Write-Log {
         'ERROR' = 3
     }
     
-    $currentPriority = $priorities[$Global:LOG_LEVEL]
+    $currentPriority = if ($Global:LOG_LEVEL) { $priorities[$Global:LOG_LEVEL] } else { 1 }
     $messagePriority = $priorities[$levelUpper]
     
     # Only log if message priority >= current log level
@@ -62,7 +62,12 @@ function Write-Log {
     
     # Write to file
     if ($Global:LOG_FILE) {
-        Add-Content -Path $Global:LOG_FILE -Value $logEntry -Encoding UTF8
+        try {
+            Add-Content -Path $Global:LOG_FILE -Value $logEntry -Encoding UTF8 -ErrorAction SilentlyContinue
+        }
+        catch {
+            # Silently fail if can't write to log
+        }
     }
     
     # Write to console with colors
@@ -78,8 +83,7 @@ function Write-Log {
 }
 
 ################################################################################
-# modules/Utils/Validation.psm1
-# Input Validation Utilities
+# Validation Functions
 ################################################################################
 
 function Test-IPAddress {
@@ -139,8 +143,7 @@ function Test-ClientNameValid {
 }
 
 ################################################################################
-# modules/Utils/Network.psm1
-# Network Utilities
+# Network Functions
 ################################################################################
 
 function Get-ServerHostname {
@@ -148,25 +151,30 @@ function Get-ServerHostname {
     param()
 
     # Try to get FQDN
-    $hostname = [System.Net.Dns]::GetHostEntry([string]$env:COMPUTERNAME).HostName
-    
-    if (-not $hostname -or $hostname -eq $env:COMPUTERNAME) {
-        # Fallback to public IP
-        try {
-            $publicIP = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 5).Trim()
-            if ($publicIP) {
-                return $publicIP
+    try {
+        $hostname = [System.Net.Dns]::GetHostEntry([string]$env:COMPUTERNAME).HostName
+        
+        if (-not $hostname -or $hostname -eq $env:COMPUTERNAME) {
+            # Fallback to public IP
+            try {
+                $publicIP = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 5 -ErrorAction Stop).Trim()
+                if ($publicIP) {
+                    return $publicIP
+                }
             }
-        }
-        catch {
-            Write-Log "Could not determine public IP" -Level Warning
+            catch {
+                # Can't get public IP, use computer name
+            }
+            
+            # Last resort: computer name
+            return $env:COMPUTERNAME.ToLower()
         }
         
-        # Last resort: computer name
-        return $env:COMPUTERNAME.ToLower()
+        return $hostname
     }
-    
-    return $hostname
+    catch {
+        return $env:COMPUTERNAME
+    }
 }
 
 function Get-PublicIPAddress {
@@ -198,9 +206,9 @@ function Get-LocalIPAddresses {
     [CmdletBinding()]
     param()
 
-    $adapters = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { 
+    $adapters = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { 
         $_.IPAddress -ne '127.0.0.1' -and 
-        $_.PrefixOrigin -eq 'Manual' -or $_.PrefixOrigin -eq 'Dhcp'
+        ($_.PrefixOrigin -eq 'Manual' -or $_.PrefixOrigin -eq 'Dhcp')
     }
     
     return $adapters | Select-Object -ExpandProperty IPAddress
@@ -239,8 +247,7 @@ function Test-PortOpen {
 }
 
 ################################################################################
-# modules/Utils/Crypto.psm1
-# Cryptographic Utilities
+# Cryptographic Functions
 ################################################################################
 
 function New-RandomPassword {
@@ -293,147 +300,147 @@ function ConvertTo-PlainText {
 }
 
 ################################################################################
-# modules/Utils/Backup.psm1
-# Backup Utilities
+# Status Functions
 ################################################################################
 
-function Invoke-BackupCommand {
+function Show-SystemStatus {
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`n$('='*80)" -ForegroundColor Cyan
+    Write-Host "SYSTEM STATUS" -ForegroundColor Cyan
+    Write-Host "$('='*80)" -ForegroundColor Cyan
+    
+    # System Information
+    $os = Get-CimInstance Win32_OperatingSystem
+    Write-Host "`nSystem Information:" -ForegroundColor Yellow
+    Write-Host "  OS: $($os.Caption) $($os.Version)"
+    Write-Host "  Computer: $($env:COMPUTERNAME)"
+    Write-Host "  PowerShell: $($PSVersionTable.PSVersion)"
+    
+    # OpenVPN Service Status
+    Write-Host "`nOpenVPN Service:" -ForegroundColor Yellow
+    $service = Get-Service -Name "OpenVPNService" -ErrorAction SilentlyContinue
+    if ($service) {
+        $statusColor = if ($service.Status -eq 'Running') { 'Green' } else { 'Red' }
+        Write-Host "  Status: " -NoNewline
+        Write-Host "$($service.Status)" -ForegroundColor $statusColor
+        Write-Host "  Start Type: $($service.StartType)"
+    } else {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "NOT INSTALLED" -ForegroundColor Red
+    }
+    
+    # Certificate Authority Status
+    Write-Host "`nCertificate Authority:" -ForegroundColor Yellow
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca\ca.crt"
+    if (Test-Path $caPath) {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Initialized" -ForegroundColor Green
+        
+        # Get CA certificate info
+        try {
+            $caInfo = Get-CertificateInfo -CertPath $caPath
+            Write-Host "  Valid Until: $($caInfo.NotAfter)"
+        } catch {
+            Write-Host "  Details: Unable to read certificate"
+        }
+    } else {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Not Initialized" -ForegroundColor Red
+    }
+    
+    # Database Status
+    Write-Host "`nDatabase:" -ForegroundColor Yellow
+    $dbPath = $Global:OVPN_CONFIG.DatabasePath
+    if (Test-Path $dbPath) {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Initialized" -ForegroundColor Green
+        Write-Host "  Path: $dbPath"
+        
+        # Get client count
+        try {
+            Import-Module PSSQLite -ErrorAction Stop
+            $clientCount = (Invoke-SqliteQuery -DataSource $dbPath -Query "SELECT COUNT(*) as count FROM clients;").count
+            $activeCount = (Invoke-SqliteQuery -DataSource $dbPath -Query "SELECT COUNT(*) as count FROM clients WHERE is_revoked = 0;").count
+            Write-Host "  Total Clients: $clientCount"
+            Write-Host "  Active Clients: $activeCount"
+        } catch {
+            Write-Host "  Clients: Unable to query database"
+        }
+    } else {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Not Initialized" -ForegroundColor Red
+    }
+    
+    # Server Configuration
+    Write-Host "`nServer Configuration:" -ForegroundColor Yellow
+    $configPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "server.ovpn"
+    if (Test-Path $configPath) {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Configured" -ForegroundColor Green
+        Write-Host "  Path: $configPath"
+    } else {
+        Write-Host "  Status: " -NoNewline
+        Write-Host "Not Configured" -ForegroundColor Red
+    }
+    
+    Write-Host "`n$('='*80)`n" -ForegroundColor Cyan
+}
+
+function Get-CertificateInfo {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)]
-        [ValidateSet('create', 'restore', 'list', 'delete')]
-        [string]$SubCommand,
-        
-        [string[]]$Arguments
+        [string]$CertPath
     )
 
-    switch ($SubCommand.ToLower()) {
-        'create' {
-            New-SystemBackup
-        }
-        'restore' {
-            if ($Arguments.Count -lt 1) {
-                throw "Backup name required. Usage: backup restore <backup-name>"
-            }
-            Restore-SystemBackup -BackupName $Arguments[0]
-        }
-        'list' {
-            Get-BackupList
-        }
-        'delete' {
-            if ($Arguments.Count -lt 1) {
-                throw "Backup name required. Usage: backup delete <backup-name>"
-            }
-            Remove-SystemBackup -BackupName $Arguments[0]
-        }
+    if (-not (Test-Path $CertPath)) {
+        throw "Certificate not found: $CertPath"
     }
+
+    $opensslPath = $Global:OPENSSL_PATH
+    if (-not $opensslPath) {
+        $opensslPath = "C:\Program Files\OpenSSL-Win64\bin\openssl.exe"
+    }
+
+    if (-not (Test-Path $opensslPath)) {
+        throw "OpenSSL not found"
+    }
+
+    $opensslArgs = @(
+        "x509"
+        "-in", $CertPath
+        "-noout"
+        "-subject"
+        "-dates"
+    )
+    
+    $output = & $opensslPath $opensslArgs 2>&1
+    
+    $info = @{
+        Subject = ($output | Where-Object { $_ -match "subject=" }) -replace "subject=", ""
+        NotBefore = ($output | Where-Object { $_ -match "notBefore=" }) -replace "notBefore=", ""
+        NotAfter = ($output | Where-Object { $_ -match "notAfter=" }) -replace "notAfter=", ""
+    }
+    
+    return [PSCustomObject]$info
 }
 
-function New-SystemBackup {
-    [CmdletBinding()]
-    param()
-
-    Write-Log "Creating system backup..." -Level Info
-    
-    $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $backupName = "backup-$timestamp"
-    $backupPath = Join-Path $Global:OVPN_CONFIG.BackupPath $backupName
-    
-    New-Item -Path $backupPath -ItemType Directory -Force | Out-Null
-    
-    # Backup PKI
-    $pkiBackup = Join-Path $backupPath "pki"
-    Copy-Item -Path $Global:OVPN_CONFIG.CertPath -Destination $pkiBackup -Recurse -Force
-    
-    # Backup database
-    $dbBackup = Join-Path $backupPath "database"
-    New-Item -Path $dbBackup -ItemType Directory -Force | Out-Null
-    Copy-Item -Path $Global:OVPN_CONFIG.DatabasePath -Destination $dbBackup -Force
-    
-    # Backup server config
-    $configBackup = Join-Path $backupPath "config"
-    New-Item -Path $configBackup -ItemType Directory -Force | Out-Null
-    $serverConfig = Join-Path $Global:OVPN_CONFIG.ConfigPath "server.ovpn"
-    if (Test-Path $serverConfig) {
-        Copy-Item -Path $serverConfig -Destination $configBackup -Force
-    }
-    
-    # Create manifest
-    $manifest = @{
-        BackupName = $backupName
-        Timestamp = $timestamp
-        Version = $Global:OVPN_CONFIG.Version
-        Hostname = Get-ServerHostname
-    }
-    
-    $manifest | ConvertTo-Json | Out-File -FilePath (Join-Path $backupPath "manifest.json") -Encoding UTF8
-    
-    # Compress backup
-    $zipPath = "$backupPath.zip"
-    Compress-Archive -Path $backupPath -DestinationPath $zipPath -CompressionLevel Optimal
-    Remove-Item -Path $backupPath -Recurse -Force
-    
-    Write-Log "Backup created: $zipPath" -Level Success
-    
-    # Add audit log
-    Add-AuditLog -Action "BACKUP" -EntityType "SYSTEM" -EntityName $backupName -Details "Full system backup created"
-}
-
-function Get-BackupList {
-    [CmdletBinding()]
-    param()
-
-    $backups = Get-ChildItem -Path $Global:OVPN_CONFIG.BackupPath -Filter "backup-*.zip" -ErrorAction SilentlyContinue
-    
-    if ($backups.Count -eq 0) {
-        Write-Log "No backups found" -Level Info
-        return
-    }
-    
-    Write-Host "`n$('='*80)" -ForegroundColor Cyan
-    Write-Host "SYSTEM BACKUPS" -ForegroundColor Cyan
-    Write-Host "$('='*80)`n" -ForegroundColor Cyan
-    
-    $backups | ForEach-Object {
-        Write-Host "Name: $($_.BaseName)" -ForegroundColor White
-        Write-Host "Size: $([math]::Round($_.Length / 1MB, 2)) MB"
-        Write-Host "Date: $($_.LastWriteTime)"
-        Write-Host ""
-    }
-    
-    Write-Host "$('='*80)`n" -ForegroundColor Cyan
-}
-
-function Update-CRL {
-    [CmdletBinding()]
-    param()
-
-    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
-    $crlPath = Join-Path $Global:OVPN_CONFIG.CertPath "crl"
-    $crlFile = Join-Path $crlPath "crl.pem"
-    $configPath = Join-Path $caPath "openssl.cnf"
-    
-    $caPass = Get-CAPassphrase
-    $passFile = Join-Path $env:TEMP "ca.tmp"
-    $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
-    
-    try {
-        $opensslArgs = @(
-            "ca"
-            "-config", $configPath
-            "-gencrl"
-            "-passin", "file:$passFile"
-            "-out", $crlFile
-        )
-        Invoke-OpenSSL -Arguments $opensslArgs
-        
-        Write-Log "CRL updated: $crlFile" -Level Success
-    }
-    finally {
-        if (Test-Path $passFile) {
-            Remove-Item $passFile -Force
-        }
-    }
-}
-
-Export-ModuleMember -Function Initialize-Logging, Write-Log, Test-IPAddress, Test-SubnetMask, Test-PortNumber, Test-ClientNameValid, Get-ServerHostname, Get-PublicIPAddress, New-RandomPassword, Invoke-BackupCommand, Update-CRL
+# Export all functions
+Export-ModuleMember -Function @(
+    'Initialize-Logging',
+    'Write-Log',
+    'Test-IPAddress',
+    'Test-SubnetMask',
+    'Test-PortNumber',
+    'Test-ClientNameValid',
+    'Get-ServerHostname',
+    'Get-PublicIPAddress',
+    'Get-LocalIPAddresses',
+    'Test-PortOpen',
+    'New-RandomPassword',
+    'Get-SecureString',
+    'ConvertTo-PlainText',
+    'Show-SystemStatus',
+    'Get-CertificateInfo'
+)

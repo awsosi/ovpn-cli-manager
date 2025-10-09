@@ -30,7 +30,7 @@ function Initialize-Database {
 
         Import-Module PSSQLite -ErrorAction Stop
 
-        # Create database schema - SQL must be in a string literal
+        # Create database schema
         $schema = @"
 CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,8 +47,7 @@ CREATE TABLE IF NOT EXISTS clients (
 );
 
 CREATE TABLE IF NOT EXISTS server_config (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    config_key TEXT UNIQUE NOT NULL,
+    config_key TEXT PRIMARY KEY,
     config_value TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -196,6 +195,28 @@ WHERE client_name = @ClientName
     }
 }
 
+function Remove-ClientFromDatabase {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ClientName
+    )
+
+    try {
+        Import-Module PSSQLite -ErrorAction Stop
+
+        $query = "DELETE FROM clients WHERE client_name = @ClientName"
+        $params = @{ ClientName = $ClientName }
+
+        Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath -Query $query -SqlParameters $params
+        
+        Add-AuditLog -Action "CLIENT_DELETED" -EntityType "client" -EntityName $ClientName
+    }
+    catch {
+        throw "Failed to delete client from database: $_"
+    }
+}
+
 function Add-AuditLog {
     [CmdletBinding()]
     param(
@@ -301,4 +322,4 @@ function Get-ServerConfig {
     }
 }
 
-Export-ModuleMember -Function Initialize-Database, Add-ClientToDatabase, Get-ClientFromDatabase, Get-AllClientsFromDatabase, Set-ClientRevoked, Add-AuditLog, Get-AuditLogs, Set-ServerConfig, Get-ServerConfig
+Export-ModuleMember -Function Initialize-Database, Add-ClientToDatabase, Get-ClientFromDatabase, Get-AllClientsFromDatabase, Set-ClientRevoked, Remove-ClientFromDatabase, Add-AuditLog, Get-AuditLogs, Set-ServerConfig, Get-ServerConfig

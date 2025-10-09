@@ -231,7 +231,6 @@ function Install-OpenVPN {
     
     if ((Test-Path $openvpnPath) -and -not $Force) {
         Write-Host "  [OK] OpenVPN already installed" -ForegroundColor Green
-        $Global:OPENSSL_PATH = "C:\Program Files\OpenVPN\bin\openssl.exe"
         return
     }
 
@@ -305,30 +304,6 @@ function Install-OpenVPN {
         throw "OpenVPN installation completed but executable not found at $openvpnPath"
     }
 
-    # Find OpenSSL - it might be in different locations depending on OpenVPN version
-    $possibleOpenSSLPaths = @(
-        "C:\Program Files\OpenVPN\bin\openssl.exe",
-        "C:\Program Files (x86)\OpenVPN\bin\openssl.exe",
-        "C:\Program Files\OpenVPN\bin\openvpn.exe"  # Some versions bundle it differently
-    )
-    
-    $opensslFound = $false
-    foreach ($path in $possibleOpenSSLPaths) {
-        if (Test-Path $path) {
-            $Global:OPENSSL_PATH = $path
-            $opensslFound = $true
-            Write-Host "  Found OpenSSL at: $path" -ForegroundColor Gray
-            break
-        }
-    }
-    
-    if (-not $opensslFound) {
-        # OpenSSL might not be included, we'll use OpenVPN's built-in crypto
-        Write-Host "  Note: OpenSSL not found in expected locations" -ForegroundColor Yellow
-        Write-Host "  Will use alternative certificate generation method" -ForegroundColor Yellow
-        $Global:OPENSSL_PATH = $null
-    }
-
     Write-Host "  [OK] OpenVPN installed successfully" -ForegroundColor Green
     
     # Clean up installer
@@ -345,7 +320,8 @@ function Initialize-DirectoryStructure {
         (Join-Path $Global:OVPN_CONFIG.CertPath "crl"),
         (Split-Path $Global:OVPN_CONFIG.DatabasePath -Parent),
         $Global:OVPN_CONFIG.LogPath,
-        $Global:OVPN_CONFIG.BackupPath
+        $Global:OVPN_CONFIG.BackupPath,
+        (Join-Path $Global:OVPN_CONFIG.BasePath "profiles")
     )
 
     foreach ($dir in $directories) {
@@ -365,9 +341,28 @@ function Initialize-PKI {
     )
 
     $caKeyPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca\ca.key"
+    $serverKeyPath = Join-Path $Global:OVPN_CONFIG.CertPath "server\server.key"
     
     if (Test-Path $caKeyPath) {
-        Write-Host "  [OK] PKI already initialized" -ForegroundColor Green
+        Write-Host "  [OK] CA already initialized" -ForegroundColor Green
+        
+        # Check if server certificates exist
+        if (-not (Test-Path $serverKeyPath)) {
+            Write-Host "  [WARN] Server certificates missing, generating now..." -ForegroundColor Yellow
+            
+            Write-Host "  Generating server certificates..." -ForegroundColor Cyan
+            $serverLifetime = if ($Quickstart) { 3650 } else { 825 }
+            New-ServerCertManual -KeyLifetime $serverLifetime
+            Write-Host "  [OK] Server certificates generated" -ForegroundColor Green
+            
+            Write-Host "  Generating DH parameters (this will take several minutes)..." -ForegroundColor Cyan
+            New-DHParams
+            Write-Host "  [OK] DH parameters generated" -ForegroundColor Green
+            
+            Write-Host "  Generating TLS-Auth key..." -ForegroundColor Cyan
+            New-TLSAuthKey
+            Write-Host "  [OK] TLS-Auth key generated" -ForegroundColor Green
+        }
         return
     }
 
@@ -378,36 +373,14 @@ function Initialize-PKI {
     Write-Host "  Key lifetime: $keyLifetime days" -ForegroundColor Gray
     
     # Initialize CA
-    try {
-        if (Get-Command -Name Initialize-CA -ErrorAction SilentlyContinue) {
-            Initialize-CA -KeyLifetime $keyLifetime
-        }
-        else {
-            New-CAManual -KeyLifetime $keyLifetime
-        }
-        
-        Write-Host "  [OK] Certificate Authority initialized" -ForegroundColor Green
-    }
-    catch {
-        throw "Failed to initialize PKI: $_"
-    }
+    New-CAManual -KeyLifetime $keyLifetime
+    Write-Host "  [OK] Certificate Authority initialized" -ForegroundColor Green
     
     # Generate server certificates
     Write-Host "  Generating server certificates..." -ForegroundColor Cyan
-    
-    try {
-        if (Get-Command -Name New-ServerCertificate -ErrorAction SilentlyContinue) {
-            New-ServerCertificate  # No parameters needed
-        }
-        else {
-            New-ServerCertManual  # No parameters needed
-        }
-        
-        Write-Host "  [OK] Server certificates generated" -ForegroundColor Green
-    }
-    catch {
-        throw "Failed to generate server certificates: $_"
-    }
+    $serverLifetime = if ($Quickstart) { 3650 } else { 825 }
+    New-ServerCertManual -KeyLifetime $serverLifetime
+    Write-Host "  [OK] Server certificates generated" -ForegroundColor Green
     
     # Generate DH parameters
     Write-Host "  Generating DH parameters (this will take several minutes)..." -ForegroundColor Cyan
@@ -426,6 +399,7 @@ function New-CAManual {
     $caDir = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
     $caKey = Join-Path $caDir "ca.key"
     $caCert = Join-Path $caDir "ca.crt"
+    $caPass = Join-Path $caDir "ca.pass"
     
     # Verify OpenSSL is available
     if (-not $Global:OPENSSL_PATH -or -not (Test-Path $Global:OPENSSL_PATH)) {
@@ -433,28 +407,47 @@ function New-CAManual {
     }
     
     $openssl = $Global:OPENSSL_PATH
-    Write-Host "  Using OpenSSL: $openssl" -ForegroundColor Gray
+    Write-Host "    Using OpenSSL: $openssl" -ForegroundColor Gray
     
-    # Generate CA private key
-    & $openssl genrsa -out $caKey 4096 2>&1 | Out-Null
+    # Generate random password
+    $password = New-RandomPassword -Length 32
     
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate CA private key"
+    # Save password with correct encoding
+    [System.IO.File]::WriteAllText($caPass, $password, (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "    CA password saved to: $caPass" -ForegroundColor Gray
+    
+    # Save to temp file for OpenSSL
+    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
+    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
+    
+    try {
+        # Generate CA private key
+        & $openssl genrsa -aes256 -passout "file:$passTempFile" -out $caKey 4096 2>&1 | Out-Null
+        
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to generate CA private key"
+        }
+        
+        # Generate CA certificate
+        & $openssl req -new -x509 -days $KeyLifetime -key $caKey -passin "file:$passTempFile" -out $caCert -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA" 2>&1 | Out-Null
+        
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to generate CA certificate"
+        }
     }
-    
-    # Generate CA certificate
-    & $openssl req -new -x509 -days $KeyLifetime -key $caKey -out $caCert -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA" 2>&1 | Out-Null
-    
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate CA certificate"
+    finally {
+        if (Test-Path $passTempFile) {
+            Remove-Item $passTempFile -Force
+        }
     }
 }
 
 function New-ServerCertManual {
-    param([int]$KeyLifetime = 1825)
+    param([int]$KeyLifetime = 825)
     
     $serverDir = Join-Path $Global:OVPN_CONFIG.CertPath "server"
     $caDir = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $caPass = Join-Path $caDir "ca.pass"
     
     # Verify OpenSSL is available
     if (-not $Global:OPENSSL_PATH -or -not (Test-Path $Global:OPENSSL_PATH)) {
@@ -463,25 +456,37 @@ function New-ServerCertManual {
     
     $openssl = $Global:OPENSSL_PATH
     
-    # Generate server private key
-    & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null
+    # Read CA password with correct encoding
+    $password = [System.IO.File]::ReadAllText($caPass, [System.Text.UTF8Encoding]::new($false))
+    $passTempFile = Join-Path $env:TEMP "ca-pass-$(Get-Random).tmp"
+    [System.IO.File]::WriteAllText($passTempFile, $password, (New-Object System.Text.UTF8Encoding $false))
     
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate server private key"
+    try {
+        # Generate server private key
+        & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null
+        
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to generate server private key"
+        }
+        
+        # Generate server certificate request
+        & $openssl req -new -key (Join-Path $serverDir "server.key") -out (Join-Path $serverDir "server.csr") -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=Server/CN=server" 2>&1 | Out-Null
+        
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to generate server CSR"
+        }
+        
+        # Sign server certificate
+        & $openssl x509 -req -days $KeyLifetime -in (Join-Path $serverDir "server.csr") -CA (Join-Path $caDir "ca.crt") -CAkey (Join-Path $caDir "ca.key") -CAcreateserial -out (Join-Path $serverDir "server.crt") -passin "file:$passTempFile" 2>&1 | Out-Null
+        
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to sign server certificate"
+        }
     }
-    
-    # Generate server certificate request
-    & $openssl req -new -key (Join-Path $serverDir "server.key") -out (Join-Path $serverDir "server.csr") -subj "/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=Server/CN=server" 2>&1 | Out-Null
-    
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate server CSR"
-    }
-    
-    # Sign server certificate
-    & $openssl x509 -req -days $KeyLifetime -in (Join-Path $serverDir "server.csr") -CA (Join-Path $caDir "ca.crt") -CAkey (Join-Path $caDir "ca.key") -CAcreateserial -out (Join-Path $serverDir "server.crt") 2>&1 | Out-Null
-    
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to sign server certificate"
+    finally {
+        if (Test-Path $passTempFile) {
+            Remove-Item $passTempFile -Force
+        }
     }
 }
 
@@ -489,6 +494,7 @@ function New-DHParams {
     $dhPath = Join-Path $Global:OVPN_CONFIG.CertPath "server\dh2048.pem"
     
     if (Test-Path $dhPath) {
+        Write-Host "    DH parameters already exist" -ForegroundColor Gray
         return
     }
     
@@ -509,20 +515,32 @@ function New-TLSAuthKey {
     $tlsAuthPath = Join-Path $Global:OVPN_CONFIG.CertPath "server\ta.key"
     
     if (Test-Path $tlsAuthPath) {
+        Write-Host "    TLS-Auth key already exists" -ForegroundColor Gray
         return
     }
     
+    # Ensure server directory exists
+    $serverDir = Join-Path $Global:OVPN_CONFIG.CertPath "server"
+    if (-not (Test-Path $serverDir)) {
+        New-Item -Path $serverDir -ItemType Directory -Force | Out-Null
+    }
+    
     $openvpn = "C:\Program Files\OpenVPN\bin\openvpn.exe"
-    $null = & $openvpn --genkey secret $tlsAuthPath 2>&1
+    
+    if (-not (Test-Path $openvpn)) {
+        throw "OpenVPN executable not found at: $openvpn"
+    }
+    
+    $result = & $openvpn --genkey secret $tlsAuthPath 2>&1
+    
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tlsAuthPath)) {
+        throw "Failed to generate TLS-Auth key: $result"
+    }
 }
 
 function New-DefaultServerConfig {
-    if (Get-Command -Name New-ServerConfig -ErrorAction SilentlyContinue) {
-        New-ServerConfig
-    }
-    else {
-        Write-Host "  [SKIP] Server config module not loaded" -ForegroundColor Yellow
-    }
+    # This will be called by ServerConfig module if loaded
+    Write-Host "  [SKIP] Server config will be created when you run 'server config'" -ForegroundColor Yellow
 }
 
 function Set-FirewallRules {
