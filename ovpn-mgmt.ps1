@@ -8,9 +8,9 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('install', 'server', 'client', 'status', 'help')]
-    [string]$Command,
+    [Parameter(Position = 0)]
+    [ValidateSet('install', 'uninstall', 'server', 'client', 'status', 'help')]
+    [string]$Command = 'help',
 
     [Parameter(Position = 1)]
     [string]$SubCommand,
@@ -19,7 +19,8 @@ param(
     [string[]]$Arguments,
 
     [switch]$Quickstart,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$KeepData
 )
 
 # Global Configuration
@@ -106,6 +107,14 @@ try {
             Invoke-Installation -Quickstart:$Quickstart -Force:$Force
         }
         
+        'uninstall' {
+            if (-not (Get-Command -Name Invoke-Uninstallation -ErrorAction SilentlyContinue)) {
+                Write-Error "Uninstaller module not loaded. Please check modules directory."
+                exit 1
+            }
+            Invoke-Uninstallation -KeepData:$KeepData -Force:$Force
+        }
+        
         'server' {
             if (-not $SubCommand) {
                 Write-Error "Server subcommand required. Use: start, stop, restart, status, logs, config"
@@ -122,7 +131,7 @@ try {
         
         'client' {
             if (-not $SubCommand) {
-                Write-Error "Client subcommand required. Use: create, revoke, list, export, show"
+                Write-Error "Client subcommand required. Use: create, revoke, list, export, show, delete"
                 exit 1
             }
             
@@ -167,10 +176,11 @@ OpenVPN Management Suite v$($Global:OVPN_CONFIG.Version)
 ================================================================================
 
 USAGE:
-    ovpn-mgmt.ps1 <command> [subcommand] [arguments] [options]
+    ovpn-mgmt.ps1 [command] [subcommand] [arguments] [options]
 
 COMMANDS:
     install                     Install OpenVPN and initialize PKI
+    uninstall                   Uninstall OpenVPN and optionally remove data
     server <subcommand>         Manage OpenVPN server
     client <subcommand>         Manage client certificates
     status                      Show system status
@@ -187,22 +197,28 @@ SERVER SUBCOMMANDS:
 CLIENT SUBCOMMANDS:
     create <name>               Create new client certificate
     revoke <name>               Revoke client certificate
+    delete <name>               Delete client certificate and files
     list                        List active clients
     list --all                  List all clients (including revoked)
     export <name>               Export client profile
     show <name>                 Show client details
 
-OPTIONS:
+INSTALL/UNINSTALL OPTIONS:
     -Quickstart                 Use extended key lifetimes (10 years)
-    -Force                      Force reinstallation
-    -Verbose                    Show verbose output
+    -Force                      Force reinstallation/removal
+    -KeepData                   Keep PKI and config data during uninstall
 
 EXAMPLES:
+    # Show help
+    .\ovpn-mgmt.ps1
+    .\ovpn-mgmt.ps1 help
+
     # Install OpenVPN
     .\ovpn-mgmt.ps1 install
 
-    # Configure server
+    # Configure and start server
     .\ovpn-mgmt.ps1 server config
+    .\ovpn-mgmt.ps1 server start
 
     # Create client
     .\ovpn-mgmt.ps1 client create john-laptop
@@ -212,6 +228,14 @@ EXAMPLES:
 
     # Show status
     .\ovpn-mgmt.ps1 status
+
+    # Uninstall (keep data)
+    .\ovpn-mgmt.ps1 uninstall -KeepData
+
+    # Complete uninstall
+    .\ovpn-mgmt.ps1 uninstall -Force
+
+For detailed documentation, see README.md
 
 "@ -ForegroundColor Cyan
 }

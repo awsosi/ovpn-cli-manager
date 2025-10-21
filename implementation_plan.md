@@ -374,6 +374,85 @@ Disk Usage           : 245 MB / 100 GB available
 
 ---
 
+## Phase 8: Uninstallation (Priority: Medium)
+
+### 8.1 Uninstall Command
+**Command:** `ovpn-mgmt.ps1 uninstall [-KeepData] [-Force]`
+
+**Actions:**
+1. Prompt for confirmation (unless -Force)
+2. Stop OpenVPN service
+3. Remove Windows Firewall rules
+4. Uninstall OpenVPN software via MSI
+5. Optionally remove PKI and configuration data
+6. Clean up system registry entries
+7. Display summary of removed components
+8. Log uninstallation to audit trail
+
+**Parameters:**
+- `-KeepData`: Preserve PKI, database, and configuration files
+- `-Force`: Skip confirmation prompts
+
+**What Gets Removed:**
+
+Always Removed:
+- OpenVPN service (stopped and unregistered)
+- Windows Firewall rules
+- OpenVPN application files
+- System registry entries
+
+Optionally Removed (without -KeepData):
+- Certificate Authority files
+- Server certificates and keys
+- All client certificates and keys
+- SQLite database
+- Server configuration
+- Client profiles
+- Audit logs
+- Backups (optional)
+
+**Success Criteria:**
+- OpenVPN service stopped
+- Software uninstalled
+- Firewall rules removed
+- Data removed or preserved based on flags
+- User notified of uninstall status
+
+**Uninstall Modes:**
+
+#### Interactive Mode (Default)
+```powershell
+.\ovpn-mgmt.ps1 uninstall
+```
+Prompts user for:
+- Confirmation to proceed
+- Whether to keep or remove data
+- Summary before execution
+
+#### Keep Data Mode (Recommended for Temporary Removal)
+```powershell
+.\ovpn-mgmt.ps1 uninstall -KeepData
+```
+- Uninstalls software
+- Preserves all PKI and configuration
+- Allows easy reinstallation without recreating certificates
+
+#### Complete Removal Mode
+```powershell
+.\ovpn-mgmt.ps1 uninstall -Force
+```
+- No prompts
+- Removes everything
+- Cannot be undone
+
+**Best Practices:**
+1. Always create a backup before uninstalling
+2. Use `-KeepData` if you plan to reinstall
+3. Export important client profiles before complete removal
+4. Document which clients were active for later recreation
+
+---
+
 ## File Structure Summary
 
 ```

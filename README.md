@@ -109,6 +109,9 @@
 | `install` | Install and initialize OpenVPN server |
 | `install --quickstart` | Quick install with minimal prompts |
 | `install --force` | Force reinstall OpenVPN |
+| `uninstall` | Uninstall OpenVPN (interactive) |
+| `uninstall -KeepData` | Uninstall but preserve PKI/config |
+| `uninstall -Force` | Complete uninstall without prompts |
 
 ### Server Commands
 
