@@ -97,11 +97,10 @@ function Save-ServerConfiguration {
         # Convert arrays to comma-separated strings for easier storage
         $dnsString = $Config.DNS -join ','
         $routesString = if ($Config.PushRoutes) { $Config.PushRoutes -join ',' } else { '' }
-        $hostname = Get-ServerHostname
         
         # Save each config item as a key-value pair
         $configItems = @{
-            'hostname' = $hostname
+            'hostname' = $Config.Hostname
             'port' = $Config.Port.ToString()
             'protocol' = $Config.Protocol
             'subnet' = $Config.Subnet
@@ -111,6 +110,8 @@ function Save-ServerConfiguration {
             'max_clients' = $Config.MaxClients.ToString()
             'push_routes' = $routesString
             'split_tunnel' = $Config.SplitTunnel.ToString()
+            'compression' = $Config.Compression.ToString()
+            'block_outside_dns' = $Config.BlockOutsideDNS.ToString()
         }
         
         foreach ($key in $configItems.Keys) {
@@ -183,6 +184,8 @@ function Get-ServerConfiguration {
             MaxClients = [int]$config['max_clients']
             PushRoutes = if ($config['push_routes']) { $config['push_routes'] -split ',' } else { @() }
             SplitTunnel = [bool]::Parse($config['split_tunnel'])
+            Compression = if ($config['compression']) { [bool]::Parse($config['compression']) } else { $false }
+            BlockOutsideDNS = if ($config['block_outside_dns']) { [bool]::Parse($config['block_outside_dns']) } else { $false }
         }
     }
     catch {
@@ -245,7 +248,10 @@ $(if ($Config.DNS) {
 })
 
 # DNS leak protection (Windows-specific)
-push "block-outside-dns"
+$(if ($Config.BlockOutsideDNS) { "push `"block-outside-dns`"" })
+
+# Compression
+$(if ($Config.Compression) { "compress lz4-v2`npush `"compress lz4-v2`"" } else { "# Compression disabled" })
 
 # Client Settings
 client-to-client
@@ -339,6 +345,13 @@ function Get-InteractiveServerConfig {
     
     $config = @{}
     
+    # Get public IP suggestion
+    $publicIP = Get-PublicIPAddress
+    $defaultHostname = if ($publicIP) { $publicIP } else { Get-ServerHostname }
+    
+    $hostname = Read-Host "Server hostname or IP (for client configs) (default: $defaultHostname)"
+    $config.Hostname = if ($hostname) { $hostname } else { $defaultHostname }
+    
     $port = Read-Host "Port (default: 1194)"
     $config.Port = if ($port) { [int]$port } else { 1194 }
     
@@ -355,6 +368,12 @@ function Get-InteractiveServerConfig {
     
     $tunnel = Read-Host "Split tunnel? [yes/no] (default: yes - only VPN traffic routed)"
     $config.SplitTunnel = if ($tunnel -eq 'no') { $false } else { $true }
+    
+    $blockDNS = Read-Host "Block outside DNS? [yes/no] (default: no - recommended for compatibility)"
+    $config.BlockOutsideDNS = if ($blockDNS -eq 'yes') { $true } else { $false }
+    
+    $compression = Read-Host "Enable compression? [yes/no] (default: no)"
+    $config.Compression = if ($compression -eq 'yes') { $true } else { $false }
     
     $config.LogLevel = 3
     $config.MaxClients = 100
@@ -396,15 +415,17 @@ function Show-ServerConfiguration {
     Write-Host "`n$('='*60)" -ForegroundColor Cyan
     Write-Host "CURRENT SERVER CONFIGURATION" -ForegroundColor Cyan
     Write-Host "$('='*60)" -ForegroundColor Cyan
-    Write-Host "Hostname     : $($config.Hostname)"
-    Write-Host "Port         : $($config.Port)"
-    Write-Host "Protocol     : $($config.Protocol)"
-    Write-Host "Subnet       : $($config.Subnet)"
-    Write-Host "Netmask      : $($config.Netmask)"
-    Write-Host "DNS Servers  : $($config.DNS -join ', ')"
-    Write-Host "Max Clients  : $($config.MaxClients)"
-    Write-Host "Log Level    : $($config.LogLevel)"
-    Write-Host "Tunnel Mode  : $(if ($config.SplitTunnel) { 'Split Tunnel' } else { 'Full Tunnel' })"
+    Write-Host "Hostname           : $($config.Hostname)"
+    Write-Host "Port               : $($config.Port)"
+    Write-Host "Protocol           : $($config.Protocol)"
+    Write-Host "Subnet             : $($config.Subnet)"
+    Write-Host "Netmask            : $($config.Netmask)"
+    Write-Host "DNS Servers        : $($config.DNS -join ', ')"
+    Write-Host "Max Clients        : $($config.MaxClients)"
+    Write-Host "Log Level          : $($config.LogLevel)"
+    Write-Host "Tunnel Mode        : $(if ($config.SplitTunnel) { 'Split Tunnel' } else { 'Full Tunnel' })"
+    Write-Host "Block Outside DNS  : $(if ($config.BlockOutsideDNS) { 'Enabled' } else { 'Disabled' })"
+    Write-Host "Compression        : $(if ($config.Compression) { 'Enabled' } else { 'Disabled' })"
     Write-Host "$('='*60)`n" -ForegroundColor Cyan
 }
 

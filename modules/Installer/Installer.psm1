@@ -199,26 +199,18 @@ function Install-OpenSSL {
     # After installation, locate openssl.exe
     $installedPaths = @(
         "C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
-        "C:\Program Files (x86)\OpenSSL-Win64\bin\openssl.exe",
         "C:\Program Files\OpenSSL-Win32\bin\openssl.exe"
     )
 
     foreach ($path in $installedPaths) {
         if (Test-Path $path) {
-            $Global:OPENSSL_PATH = $path
-            
-            # Add to PATH for this session
-            $binDir = Split-Path $path -Parent
-            if ($env:Path -notlike "*$binDir*") {
-                $env:Path += ";$binDir"
-            }
-            
             Write-Host "  [OK] OpenSSL installed at $path" -ForegroundColor Green
+            $Global:OPENSSL_PATH = $path
             return
         }
     }
 
-    throw "OpenSSL installation completed but openssl.exe not found in expected locations."
+    throw "OpenSSL installation completed but executable not found"
 }
 
 function Install-OpenVPN {
@@ -228,74 +220,50 @@ function Install-OpenVPN {
     )
 
     $openvpnPath = "C:\Program Files\OpenVPN\bin\openvpn.exe"
-    
+
+    # Check if OpenVPN is already installed
     if ((Test-Path $openvpnPath) -and -not $Force) {
         Write-Host "  [OK] OpenVPN already installed" -ForegroundColor Green
         return
     }
 
-    if ($Force -and (Test-Path $openvpnPath)) {
-        Write-Host "  Forcing reinstallation..." -ForegroundColor Yellow
-    }
-
     # Download OpenVPN installer
-    $installerPath = Join-Path $env:TEMP "openvpn-installer.msi"
-    
-    # Use direct download link for OpenVPN 2.6.15 (latest stable as of September 2025)
-    $downloadUrl = "https://build.openvpn.net/downloads/releases/OpenVPN-2.6.15-I001-amd64.msi"
-    
     Write-Host "  Downloading OpenVPN 2.6.15 (latest stable)..." -ForegroundColor Cyan
-    Write-Host "  URL: $downloadUrl" -ForegroundColor Gray
     
+    # Use direct link to OpenVPN 2.6.15 MSI
+    $installerUrl = "https://build.openvpn.net/downloads/releases/OpenVPN-2.6.15-I001-amd64.msi"
+    $installerPath = Join-Path $env:TEMP "OpenVPN-Installer.msi"
+
     try {
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $installerPath -UseBasicParsing -ErrorAction Stop
+        Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing -ErrorAction Stop
         $ProgressPreference = 'Continue'
+        
+        $fileSizeMB = [math]::Round((Get-Item $installerPath).Length / 1MB, 2)
+        Write-Host "  URL: $installerUrl" -ForegroundColor Gray
+        Write-Host "  Downloaded successfully ($fileSizeMB MB)" -ForegroundColor Green
     }
     catch {
-        Write-Host "  Failed with primary URL, trying alternative..." -ForegroundColor Yellow
-        
-        # Fallback to older stable version
-        $fallbackUrl = "https://swupdate.openvpn.org/community/releases/OpenVPN-2.6.12-I001-amd64.msi"
-        
-        try {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $fallbackUrl -OutFile $installerPath -UseBasicParsing -ErrorAction Stop
-            $ProgressPreference = 'Continue'
-            Write-Host "  Using fallback version 2.6.12" -ForegroundColor Yellow
-        }
-        catch {
-            throw "Failed to download OpenVPN from both primary and fallback URLs. Please download manually from https://openvpn.net/community-downloads/ and install to C:\Program Files\OpenVPN\"
-        }
+        throw "Failed to download OpenVPN installer from $installerUrl. Error: $_"
     }
-    
-    # Verify download
-    if (-not (Test-Path $installerPath)) {
-        throw "Installer download failed - file not found at $installerPath"
-    }
-    
-    $fileSize = (Get-Item $installerPath).Length
-    if ($fileSize -lt 1MB) {
-        throw "Downloaded file is too small ($fileSize bytes) - likely an error page. Please check your internet connection."
-    }
-    
-    Write-Host "  Downloaded successfully ($([math]::Round($fileSize/1MB, 2)) MB)" -ForegroundColor Green
 
     # Install OpenVPN silently
     Write-Host "  Installing OpenVPN (this may take a few minutes)..." -ForegroundColor Cyan
     
+    # Full silent installation with all components
     $msiArgs = @(
         "/i"
         "`"$installerPath`""
-        "/quiet"
+        "/qn"
         "/norestart"
+        "ADDLOCAL=ALL"
         "/L*V"
         "`"$env:TEMP\openvpn-install.log`""
     )
 
     $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
 
-    if ($process.ExitCode -ne 0) {
+    if ($process.ExitCode -ne 0 -and $process.ExitCode -ne 3010) {
         throw "OpenVPN installation failed with exit code: $($process.ExitCode). Check log at $env:TEMP\openvpn-install.log"
     }
 
@@ -415,7 +383,7 @@ function New-CAManual {
     # Encrypt password using Windows DPAPI and save
     $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
     $encryptedPassword = $securePassword | ConvertFrom-SecureString
-    $encryptedPassword | Out-File -FilePath $caPass -Encoding UTF8
+    $encryptedPassword | Out-File -FilePath $caPass -Encoding UTF8 -NoNewline
     Write-Host "    CA password encrypted and saved to: $caPass" -ForegroundColor Gray
     
     # Set strict permissions on the password file
@@ -493,11 +461,18 @@ function New-ServerCertManual {
     $openssl = $Global:OPENSSL_PATH
     
     # Read and decrypt CA password (in memory only)
-    $encryptedPassword = Get-Content $caPass -Raw
-    $securePassword = $encryptedPassword | ConvertTo-SecureString
-    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-    )
+    # FIX: Trim the content to remove any trailing whitespace/newlines
+    $encryptedPassword = (Get-Content $caPass -Raw).Trim()
+    
+    try {
+        $securePassword = $encryptedPassword | ConvertTo-SecureString -ErrorAction Stop
+        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        )
+    }
+    catch {
+        throw "Failed to decrypt CA password. Error: $($_.Exception.Message)"
+    }
     
     # Generate server private key (no password)
     & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null

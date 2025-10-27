@@ -107,46 +107,100 @@ function New-ClientCertificate {
     # Set validity period
     $validityDays = if ($Quickstart) { 3650 } else { 365 }  # 10 years vs 1 year
 
-    # Generate client private key
+    # Generate client private key with password protection
     Write-Host "  [1/5] Creating client private key..." -ForegroundColor Cyan
-    $keyArgs = @(
-        "genrsa"
-        "-out", $clientKey
-        "4096"
-    )
-
-    $result = & $Global:OPENSSL_PATH $keyArgs 2>&1
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate client private key: $result"
+    
+    # Prompt for client key password
+    $clientPassword = $null
+    $clientPasswordConfirm = $null
+    
+    do {
+        $clientPassword = Read-Host -AsSecureString "Enter password for client private key (min 4 chars)"
+        $clientPasswordConfirm = Read-Host -AsSecureString "Confirm password"
+        
+        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($clientPassword)
+        )
+        $plainConfirm = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($clientPasswordConfirm)
+        )
+        
+        if ($plainPass -ne $plainConfirm) {
+            Write-Host "  Passwords do not match. Please try again." -ForegroundColor Red
+        }
+        elseif ($plainPass.Length -lt 4) {
+            Write-Host "  Password must be at least 4 characters. Please try again." -ForegroundColor Red
+            $plainPass = $null
+        }
+    } while (-not $plainPass -or $plainPass -ne $plainConfirm)
+    
+    # Generate encrypted private key using ProcessStartInfo to pass password via stdin
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $Global:OPENSSL_PATH
+    $processInfo.Arguments = "genrsa -aes256 -passout stdin -out `"$clientKey`" 4096"
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    $process.StandardInput.WriteLine($plainPass)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to generate client private key: $errorOutput"
     }
 
     # Generate certificate signing request
     Write-Host "  [2/5] Creating certificate signing request..." -ForegroundColor Cyan
     $commonName = "client-$ClientName-$(Get-Date -Format 'yyyyMMddHHmmss')"
-    $csrArgs = @(
-        "req"
-        "-new"
-        "-key", $clientKey
-        "-out", $clientCsr
-        "-subj", "/C=US/ST=State/L=City/O=OpenVPN-Client/CN=$commonName"
-    )
-
-    $result = & $Global:OPENSSL_PATH $csrArgs 2>&1
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate CSR: $result"
+    
+    # Generate CSR using password via stdin
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $Global:OPENSSL_PATH
+    $processInfo.Arguments = "req -new -key `"$clientKey`" -passin stdin -out `"$clientCsr`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-Client/CN=$commonName`""
+    $processInfo.RedirectStandardInput = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $processInfo
+    $process.Start() | Out-Null
+    
+    $process.StandardInput.WriteLine($plainPass)
+    $process.StandardInput.Close()
+    
+    $process.WaitForExit()
+    
+    if ($process.ExitCode -ne 0) {
+        $errorOutput = $process.StandardError.ReadToEnd()
+        throw "Failed to generate CSR: $errorOutput"
     }
 
     # Sign the certificate with CA
     Write-Host "  [3/5] Signing certificate with CA..." -ForegroundColor Cyan
     
     # Read and decrypt CA password (in memory only)
-    $encryptedPassword = Get-Content $caPass -Raw
-    $securePassword = $encryptedPassword | ConvertTo-SecureString
-    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-    )
+    $encryptedPassword = (Get-Content $caPass -Raw).Trim()
+    
+    try {
+        $securePassword = $encryptedPassword | ConvertTo-SecureString -ErrorAction Stop
+        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        )
+    }
+    catch {
+        throw "Failed to decrypt CA password. Error: $($_.Exception.Message)"
+    }
     
     # Sign certificate using stdin for password (no temp file)
     $processInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -244,15 +298,18 @@ function Export-ClientProfile {
     $serverConfig = Get-ServerConfiguration
     if (-not $serverConfig) {
         Write-Warning "Server configuration not found in database. Using defaults."
-        $serverHost = Get-ServerHostname
+        $serverHost = Get-PublicIPAddress
+        if (-not $serverHost) { $serverHost = Get-ServerHostname }
         $serverPort = 1194
         $serverProto = "udp"
         $splitTunnel = $true
+        $compression = $false
     } else {
         $serverHost = $serverConfig.Hostname
         $serverPort = $serverConfig.Port
         $serverProto = $serverConfig.Protocol
         $splitTunnel = $serverConfig.SplitTunnel
+        $compression = $serverConfig.Compression
     }
 
     # Read certificate contents
@@ -299,7 +356,7 @@ auth SHA256
 key-direction 1
 
 # Compression
-comp-lzo
+$(if ($compression) { "compress lz4-v2" } else { "# Compression disabled" })
 
 # Logging
 verb 3
@@ -307,7 +364,7 @@ mute 20
 
 # Windows-specific
 windows-driver wintun
-block-outside-dns
+# block-outside-dns disabled by default for compatibility with OpenVPN Connect
 
 <ca>
 $caCertContent
