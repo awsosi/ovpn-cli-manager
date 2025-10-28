@@ -65,12 +65,12 @@ if ($currentVersion -lt $requiredVersion) {
 # Global Configuration
 $Global:OVPN_CONFIG = @{
     Version           = "1.0.0"
-    BasePath          = "C:\ProgramData\OpenVPN-MGMT"
-    ConfigPath        = "C:\ProgramData\OpenVPN\config"
-    CertPath          = "C:\ProgramData\OpenVPN-MGMT\pki"
-    DatabasePath      = "C:\ProgramData\OpenVPN-MGMT\database\clients.db"
-    LogPath           = "C:\ProgramData\OpenVPN-MGMT\logs"
-    BackupPath        = "C:\ProgramData\OpenVPN-MGMT\backups"
+    BasePath          = "C:\\ProgramData\\OpenVPN-MGMT"
+    ConfigPath        = "C:\\ProgramData\\OpenVPN\\config"
+    CertPath          = "C:\\ProgramData\\OpenVPN-MGMT\\pki"
+    DatabasePath      = "C:\\ProgramData\\OpenVPN-MGMT\\database\\clients.db"
+    LogPath           = "C:\\ProgramData\\OpenVPN-MGMT\\logs"
+    BackupPath        = "C:\\ProgramData\\OpenVPN-MGMT\\backups"
     OpenVPNUrl        = "https://openvpn.net/downloads/openvpn-latest-stable.msi"
     MinPowerShellVer  = "7.4"
     RequiredModules   = @('PSSQLite')
