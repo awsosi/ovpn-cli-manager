@@ -70,6 +70,24 @@ function Set-ServerConfiguration {
     $configContent | Out-File -FilePath $configPath -Encoding utf8
     
     Write-Host "`n[SUCCESS] Server configuration written to: $configPath" -ForegroundColor Green
+
+    
+    # Copy server config to auto-load directory
+    try {
+        $autoLoadDir = "C:\Program Files\OpenVPN\config-auto"
+        if (-not (Test-Path $autoLoadDir)) {
+            New-Item -Path $autoLoadDir -ItemType Directory -Force | Out-Null
+        }
+        
+        $autoLoadConfig = Join-Path $autoLoadDir "server.ovpn"
+        Copy-Item -Path $configPath -Destination $autoLoadConfig -Force
+        Write-Host "[INFO] Server config copied to auto-load directory" -ForegroundColor Cyan
+        Write-Host "       Location: $autoLoadConfig" -ForegroundColor Gray
+    }
+    catch {
+        Write-Warning "Failed to copy config to auto-load directory: $_"
+    }
+
     
     # Configure Windows Firewall
     Set-FirewallRules -Port $Config.Port -Protocol $Config.Protocol
@@ -272,6 +290,21 @@ $compressionDirective
 client-to-client
 keepalive 10 120
 max-clients $($Config.MaxClients)
+
+# Certificate Revocation List (if enabled)
+$(
+    try {
+        $crlEnabled = Get-ServerConfig -Key "crl_enabled"
+        if ($crlEnabled -eq "true") {
+            "crl-verify `"$($Global:OVPN_CONFIG.ConfigPath)\\crl.pem`""
+        } else {
+            "# CRL not enabled"
+        }
+    }
+    catch {
+        "# CRL not configured"
+    }
+)
 
 # Certificates and Keys
 ca "$certPath\\ca\\ca.crt"

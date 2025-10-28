@@ -502,8 +502,23 @@ WHERE client_name = @name;
         Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath `
             -Query $query -SqlParameters @{ name = $ClientName }
         
+        Write-Host "  [OK] Database updated" -ForegroundColor Green
+        
+        # Generate and deploy CRL if enabled
+        try {
+            $crlEnabled = Get-ServerConfig -Key "crl_enabled"
+            if ($crlEnabled -eq "true") {
+                Write-Host "  Generating Certificate Revocation List..." -ForegroundColor Cyan
+                Update-CRL -ClientName $ClientName -SerialNumber $client.serial_number
+                Write-Host "  [OK] CRL updated and deployed" -ForegroundColor Green
+            }
+        }
+        catch {
+            Write-Warning "CRL update failed: $_"
+        }
+        
         Write-Host "[SUCCESS] Client '$ClientName' revoked successfully" -ForegroundColor Green
-        Write-Host "Note: Client can now be deleted and recreated if needed" -ForegroundColor Gray
+        Write-Host "Note: Client can now be deleted with: client delete $ClientName" -ForegroundColor Gray
     }
     catch {
         throw "Failed to revoke client: $_"
@@ -529,6 +544,11 @@ function Remove-ClientCertificate {
         
         if (-not $client) {
             throw "Client '$ClientName' not found"
+        }
+        
+        # Check if revoked first
+        if (-not $client.is_revoked) {
+            throw "Client '$ClientName' must be revoked before deletion. Use: client revoke $ClientName"
         }
         
         # Delete certificate files
@@ -609,6 +629,83 @@ function Show-ClientDetails {
     }
 }
 
+
+function Update-CRL {
+    [CmdletBinding()]
+    param(
+        [string]$ClientName,
+        [string]$SerialNumber
+    )
+    
+    try {
+        $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+        $caPass = Join-Path $caPath "ca.pass"
+        $indexFile = Join-Path $caPath "index.txt"
+        $crlSource = Join-Path $Global:OVPN_CONFIG.CertPath "crl\crl.pem"
+        $crlDest = Join-Path $Global:OVPN_CONFIG.ConfigPath "crl.pem"
+        
+        # Read CA password
+        $encryptedPassword = (Get-Content $caPass -Raw).Trim()
+        $securePassword = $encryptedPassword | ConvertTo-SecureString
+        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        )
+        
+        # Add revoked cert to index.txt if serial number provided
+        if ($SerialNumber) {
+            $revokeDate = Get-Date -Format "yyMMddHHmmss'Z'"
+            $indexEntry = "R`t$revokeDate`t$revokeDate`t$SerialNumber`tunknown`t/CN=$ClientName"
+            Add-Content -Path $indexFile -Value $indexEntry
+        }
+        
+        # Create minimal openssl.cnf for CRL
+        $crlConfig = @"
+[ ca ]
+default_ca = CA_default
+
+[ CA_default ]
+dir = $($caPath -replace '\\','/')
+database = `$dir/index.txt
+certificate = `$dir/ca.crt
+private_key = `$dir/ca.key
+default_md = sha256
+crl_dir = $($Global:OVPN_CONFIG.CertPath -replace '\\','/')/crl
+"@
+        
+        $configPath = Join-Path $caPath "crl.cnf"
+        $crlConfig | Out-File -FilePath $configPath -Encoding ASCII
+        
+        # Generate CRL
+        $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $Global:OPENSSL_PATH
+        $processInfo.Arguments = "ca -config `"$configPath`" -gencrl -passin stdin -out `"$crlSource`""
+        $processInfo.RedirectStandardInput = $true
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        $process.StandardInput.WriteLine($password)
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        
+        # Copy CRL to server config directory
+        if (Test-Path $crlSource) {
+            Copy-Item -Path $crlSource -Destination $crlDest -Force
+            Write-Host "    CRL deployed to: $crlDest" -ForegroundColor Gray
+        }
+        else {
+            Write-Warning "CRL file not generated at: $crlSource"
+        }
+    }
+    catch {
+        Write-Warning "Failed to update CRL: $_"
+    }
+}
+
 # Export all functions
 Export-ModuleMember -Function @(
     'Invoke-ClientCommand',
@@ -617,5 +714,6 @@ Export-ModuleMember -Function @(
     'Get-ClientList',
     'Revoke-ClientCertificate',
     'Remove-ClientCertificate',
-    'Show-ClientDetails'
+    'Show-ClientDetails',
+    'Update-CRL'
 )

@@ -13,7 +13,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('install', 'uninstall', 'server', 'client', 'status', 'help')]
+    [ValidateSet('install', 'uninstall', 'update', 'backup', 'server', 'client', 'status', 'help')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1)]
@@ -224,6 +224,32 @@ try {
                 exit 1
             }
             Invoke-Uninstallation -KeepData:$KeepData -Force:$Force
+        }
+        
+        'update' {
+            if (-not (Get-Command -Name Invoke-Update -ErrorAction SilentlyContinue)) {
+                Write-Error "Installer module not loaded. Please check modules directory."
+                exit 1
+            }
+            
+            $openVPNOnly = $Arguments -contains '--openvpn'
+            $openSSLOnly = $Arguments -contains '--openssl'
+            
+            Invoke-Update -OpenVPN:$openVPNOnly -OpenSSL:$openSSLOnly -Force:$Force
+        }
+        
+        'backup' {
+            if (-not (Get-Command -Name Invoke-Backup -ErrorAction SilentlyContinue)) {
+                Write-Error "Backup module not loaded. Please check modules directory."
+                exit 1
+            }
+            
+            if ($Arguments -contains '--list') {
+                Show-Backups
+            } else {
+                $description = if ($Arguments) { $Arguments -join ' ' } else { "Manual backup" }
+                Invoke-Backup -Description $description
+            }
         }
         
         'server' {
