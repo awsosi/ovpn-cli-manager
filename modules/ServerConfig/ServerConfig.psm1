@@ -217,6 +217,21 @@ push "redirect-gateway def1 bypass-dhcp"
 "@
     }
     
+    # FIX #2: Properly handle compression as boolean
+    # Ensure $Config.Compression is actually boolean false, not string "no" or "false"
+    $compressionEnabled = $false
+    if ($Config.Compression -is [bool]) {
+        $compressionEnabled = $Config.Compression
+    } elseif ($Config.Compression -is [string]) {
+        $compressionEnabled = ($Config.Compression -eq 'true' -or $Config.Compression -eq 'yes')
+    }
+    
+    $compressionDirective = if ($compressionEnabled) {
+        "compress lz4-v2`npush `"compress lz4-v2`""
+    } else {
+        "# Compression disabled"
+    }
+    
     $serverConf = @"
 ##############################################
 # OpenVPN Server Configuration
@@ -251,7 +266,7 @@ $(if ($Config.DNS) {
 $(if ($Config.BlockOutsideDNS) { "push `"block-outside-dns`"" })
 
 # Compression
-$(if ($Config.Compression) { "compress lz4-v2`npush `"compress lz4-v2`"" } else { "# Compression disabled" })
+$compressionDirective
 
 # Client Settings
 client-to-client
@@ -259,13 +274,13 @@ keepalive 10 120
 max-clients $($Config.MaxClients)
 
 # Certificates and Keys
-ca "$certPath\ca\ca.crt"
-cert "$certPath\server\server.crt"
-key "$certPath\server\server.key"
-dh "$certPath\server\dh2048.pem"
+ca "$certPath\\ca\\ca.crt"
+cert "$certPath\\server\\server.crt"
+key "$certPath\\server\\server.key"
+dh "$certPath\\server\\dh2048.pem"
 
 # TLS Security
-tls-auth "$certPath\server\ta.key" 0
+tls-auth "$certPath\\server\\ta.key" 0
 tls-version-min 1.2
 
 # Cipher and Authentication
@@ -329,6 +344,8 @@ function Convert-ServerArguments {
     if (-not $config.MaxClients) { $config.MaxClients = 100 }
     if (-not $config.ContainsKey('SplitTunnel')) { $config.SplitTunnel = $true }  # Default to split tunnel
     if (-not $config.LogLevel) { $config.LogLevel = 3 }
+    if (-not $config.ContainsKey('Compression')) { $config.Compression = $false }  # Default to no compression
+    if (-not $config.ContainsKey('BlockOutsideDNS')) { $config.BlockOutsideDNS = $false }
     
     $config.PushRoutes = @()
     

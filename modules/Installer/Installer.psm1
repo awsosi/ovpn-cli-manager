@@ -431,9 +431,10 @@ x509_extensions = v3_ca
 
 [ v3_ca ]
 basicConstraints = critical, CA:TRUE
-keyUsage = critical, keyCertSign, cRLSign, digitalSignature
+keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always,issuer
+extendedKeyUsage = serverAuth, clientAuth
 "@
     $caExtConfig | Out-File -FilePath $caExtConfigPath -Encoding ASCII
     
