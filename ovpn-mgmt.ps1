@@ -13,7 +13,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('install', 'uninstall', 'update', 'backup', 'server', 'client', 'status', 'help')]
+    [ValidateSet('install', 'uninstall', 'update', 'backup', 'server', 'client', 'status', 'help', 'gen-crl')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1)]
@@ -140,72 +140,69 @@ if (Test-Path $ModulePath) {
 # Show-Help function must be defined before the try block
 function Show-Help {
     Write-Host ""
+    Write-Host "================================================================================" -ForegroundColor Cyan
     Write-Host "OpenVPN Management Suite v$($Global:OVPN_CONFIG.Version)" -ForegroundColor Cyan
     Write-Host "================================================================================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "USAGE:" -ForegroundColor Yellow
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 [command] [subcommand] [arguments] [options]"
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 [command] [subcommand] [options]" -ForegroundColor White
     Write-Host ""
     Write-Host "COMMANDS:" -ForegroundColor Yellow
-    Write-Host "    install                     Install OpenVPN and initialize PKI"
-    Write-Host "    uninstall                   Uninstall OpenVPN and optionally remove data"
-    Write-Host "    server <subcommand>         Manage OpenVPN server"
-    Write-Host "    client <subcommand>         Manage client certificates"
-    Write-Host "    status                      Show system status"
-    Write-Host "    help                        Show this help message"
     Write-Host ""
-    Write-Host "SERVER SUBCOMMANDS:" -ForegroundColor Yellow
-    Write-Host "    config                      Configure server settings"
-    Write-Host "    start                       Start OpenVPN service"
-    Write-Host "    stop                        Stop OpenVPN service"
-    Write-Host "    restart                     Restart OpenVPN service"
-    Write-Host "    status                      Show service status"
-    Write-Host "    logs [lines]                Show server logs (default: 50 lines)"
+    Write-Host "  install              Install OpenVPN and initialize PKI" -ForegroundColor White
+    Write-Host "    -Quickstart        Extended certificate lifetimes (10 years)" -ForegroundColor Gray
+    Write-Host "    -Force             Force reinstall" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "CLIENT SUBCOMMANDS:" -ForegroundColor Yellow
-    Write-Host "    create <name>               Create new client certificate"
-    Write-Host "    revoke <name>               Revoke client certificate"
-    Write-Host "    delete <name>               Delete client certificate and files"
-    Write-Host "    list                        List active clients"
-    Write-Host "    list --all                  List all clients (including revoked)"
-    Write-Host "    export <name>               Export client profile"
-    Write-Host "    show <name>                 Show client details"
+    Write-Host "  uninstall            Uninstall OpenVPN" -ForegroundColor White
+    Write-Host "    -KeepData          Preserve PKI and configuration" -ForegroundColor Gray
+    Write-Host "    -Force             Skip confirmation" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "INSTALL/UNINSTALL OPTIONS:" -ForegroundColor Yellow
-    Write-Host "    -Quickstart                 Use extended key lifetimes (10 years)"
-    Write-Host "    -Force                      Force reinstallation/removal"
-    Write-Host "    -KeepData                   Keep PKI and config data during uninstall"
+    Write-Host "  update               Update OpenVPN/OpenSSL" -ForegroundColor White
+    Write-Host "    --openvpn          Update only OpenVPN" -ForegroundColor Gray
+    Write-Host "    --openssl          Update only OpenSSL" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  server               Server management" -ForegroundColor White
+    Write-Host "    config             Configure server (interactive/automated)" -ForegroundColor Gray
+    Write-Host "    start              Start OpenVPN service" -ForegroundColor Gray
+    Write-Host "    stop               Stop OpenVPN service" -ForegroundColor Gray
+    Write-Host "    restart            Restart OpenVPN service" -ForegroundColor Gray
+    Write-Host "    status             Show service status" -ForegroundColor Gray
+    Write-Host "    logs [lines]       Show server logs (default: 50 lines)" -ForegroundColor Gray
+    Write-Host "    setup-auto-crl     Install daily CRL generation task" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  client               Client certificate management" -ForegroundColor White
+    Write-Host "    create <name>      Create new client certificate" -ForegroundColor Gray
+    Write-Host "    list [--all]       List clients (--all includes revoked)" -ForegroundColor Gray
+    Write-Host "    show <name>        Show client details" -ForegroundColor Gray
+    Write-Host "    export <name>      Export client .ovpn profile" -ForegroundColor Gray
+    Write-Host "    revoke <name>      Revoke client certificate (updates CRL)" -ForegroundColor Gray
+    Write-Host "    delete <name>      Delete client certificate" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  gen-crl              Regenerate Certificate Revocation List" -ForegroundColor White
+    Write-Host "                       (useful after manual database edits)" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  backup [desc]        Create backup" -ForegroundColor White
+    Write-Host "    --list             List available backups" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  status               Show system status" -ForegroundColor White
+    Write-Host ""
+    Write-Host "  help                 Show this help" -ForegroundColor White
     Write-Host ""
     Write-Host "EXAMPLES:" -ForegroundColor Yellow
-    Write-Host "    # Show help"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1" -ForegroundColor Gray
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 help" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "    # Install OpenVPN"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 install" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 install -Quickstart" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 server config" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 server start" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 client create john-laptop" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 client revoke john-laptop" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 gen-crl" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 server setup-auto-crl" -ForegroundColor Gray
+    Write-Host "  pwsh .\ovpn-mgmt.ps1 backup 'Daily backup'" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "    # Configure and start server"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 server config" -ForegroundColor Gray
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 server start" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "    # Create client"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 client create john-laptop" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "    # List clients"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 client list" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "    # Show status"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 status" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "    # Uninstall (keep data)"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 uninstall -KeepData" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "    # Complete uninstall"
-    Write-Host "    pwsh .\ovpn-mgmt.ps1 uninstall -Force" -ForegroundColor Gray
-    Write-Host ""
-    Write-Host "For detailed documentation, see README.md" -ForegroundColor Cyan
+    Write-Host "For more information, see README.md" -ForegroundColor Cyan
     Write-Host ""
 }
+
 
 # Main command dispatcher
 try {
@@ -278,6 +275,15 @@ try {
             }
             
             Invoke-ClientCommand -SubCommand $SubCommand -Arguments $Arguments -Quickstart:$Quickstart
+        }
+
+        'gen-crl' {
+            if (-not (Get-Command -Name New-CRL -ErrorAction SilentlyContinue)) {
+                Write-Error "CA module not loaded. Please check modules directory."
+                exit 1
+            }
+            
+            New-CRL
         }
         
         'status' {

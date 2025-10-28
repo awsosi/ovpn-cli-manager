@@ -504,21 +504,20 @@ WHERE client_name = @name;
         
         Write-Host "  [OK] Database updated" -ForegroundColor Green
         
-        # Generate and deploy CRL if enabled
+        # Generate and deploy CRL
+        Write-Host "  Updating Certificate Revocation List..." -ForegroundColor Cyan
         try {
-            $crlEnabled = Get-ServerConfig -Key "crl_enabled"
-            if ($crlEnabled -eq "true") {
-                Write-Host "  Generating Certificate Revocation List..." -ForegroundColor Cyan
-                Update-CRL -ClientName $ClientName -SerialNumber $client.serial_number
-                Write-Host "  [OK] CRL updated and deployed" -ForegroundColor Green
-            }
+            Update-CRL -ClientName $ClientName -SerialNumber $client.serial_number
+            Write-Host "  [OK] CRL updated and deployed" -ForegroundColor Green
         }
         catch {
-            Write-Warning "CRL update failed: $_"
+            Write-Host "  [WARN] CRL update failed: $_" -ForegroundColor Yellow
+            Write-Host "  You can manually regenerate CRL with: gen-crl" -ForegroundColor Gray
         }
         
-        Write-Host "[SUCCESS] Client '$ClientName' revoked successfully" -ForegroundColor Green
-        Write-Host "Note: Client can now be deleted with: client delete $ClientName" -ForegroundColor Gray
+        Write-Host "`n[SUCCESS] Client '$ClientName' revoked successfully" -ForegroundColor Green
+        Write-Host "Note: Restart OpenVPN server to enforce revocation" -ForegroundColor Yellow
+        Write-Host "      pwsh .\ovpn-mgmt.ps1 server restart" -ForegroundColor Gray
     }
     catch {
         throw "Failed to revoke client: $_"

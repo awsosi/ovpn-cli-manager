@@ -310,6 +310,187 @@ function Initialize-CRL {
     }
 }
 
+function Update-CRL {
+    [CmdletBinding()]
+    param(
+        [string]$ClientName,
+        [string]$SerialNumber
+    )
+
+    Write-Log "Updating Certificate Revocation List..." -Level Info
+    
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $crlPath = Join-Path $Global:OVPN_CONFIG.CertPath "crl"
+    $crlFile = Join-Path $crlPath "crl.pem"
+    $configPath = Join-Path $caPath "openssl.cnf"
+    $clientCert = Join-Path $Global:OVPN_CONFIG.CertPath "clients\$ClientName\$ClientName.crt"
+    
+    # Ensure CRL directory exists
+    if (-not (Test-Path $crlPath)) {
+        New-Item -Path $crlPath -ItemType Directory -Force | Out-Null
+    }
+    
+    $caPass = Get-CAPassphrase
+    $passFile = Join-Path $env:TEMP "ca.tmp"
+    $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+    
+    try {
+        # Revoke the certificate using OpenSSL
+        if (Test-Path $clientCert) {
+            Write-Log "Revoking certificate: $clientCert" -Level Info
+            $revokeArgs = @(
+                "ca"
+                "-config", $configPath
+                "-revoke", $clientCert
+                "-passin", "file:$passFile"
+            )
+            Invoke-OpenSSL -Arguments $revokeArgs
+        }
+        
+        # Generate new CRL
+        Write-Log "Generating CRL file..." -Level Info
+        $gencrlArgs = @(
+            "ca"
+            "-config", $configPath
+            "-gencrl"
+            "-passin", "file:$passFile"
+            "-out", $crlFile
+        )
+        Invoke-OpenSSL -Arguments $gencrlArgs
+        
+        # Copy CRL to OpenVPN config directory for server access
+        $serverCrlPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "crl.pem"
+        Copy-Item -Path $crlFile -Destination $serverCrlPath -Force
+        
+        Write-Log "CRL updated successfully: $crlFile" -Level Success
+        Write-Log "CRL deployed to server: $serverCrlPath" -Level Success
+    }
+    catch {
+        Write-Log "Failed to update CRL: $_" -Level Error
+        throw
+    }
+    finally {
+        if (Test-Path $passFile) {
+            Remove-Item $passFile -Force
+        }
+    }
+}
+
+function New-CRL {
+    <#
+    .SYNOPSIS
+    Regenerates Certificate Revocation List from current database state
+    
+    .DESCRIPTION
+    Generates fresh CRL based on all revoked certificates in database.
+    Safe to run at any time - creates empty CRL if no certificates revoked.
+    #>
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`n=== Certificate Revocation List Generation ===" -ForegroundColor Cyan
+    Write-Host "Regenerating CRL from database..." -ForegroundColor Yellow
+    
+    try {
+        Import-Module PSSQLite -ErrorAction Stop
+        
+        # Get all revoked clients
+        $revokedClients = Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath `
+            -Query "SELECT client_name, serial_number FROM clients WHERE is_revoked = 1;"
+        
+        if ($revokedClients) {
+            Write-Host "Found $($revokedClients.Count) revoked certificate(s)" -ForegroundColor Yellow
+            
+            # Revoke each certificate in OpenSSL CA
+            foreach ($client in $revokedClients) {
+                $clientName = $client.client_name
+                $clientCert = Join-Path $Global:OVPN_CONFIG.CertPath "clients\$clientName\$clientName.crt"
+                
+                if (Test-Path $clientCert) {
+                    Write-Host "  Processing: $clientName" -ForegroundColor Gray
+                    
+                    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+                    $configPath = Join-Path $caPath "openssl.cnf"
+                    
+                    $caPass = Get-CAPassphrase
+                    $passFile = Join-Path $env:TEMP "ca.tmp"
+                    $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+                    
+                    try {
+                        # Try to revoke (may already be revoked, that's OK)
+                        $revokeArgs = @(
+                            "ca"
+                            "-config", $configPath
+                            "-revoke", $clientCert
+                            "-passin", "file:$passFile"
+                        )
+                        $result = Invoke-OpenSSL -Arguments $revokeArgs 2>&1
+                        # Ignore "already revoked" errors
+                    }
+                    catch {
+                        # Certificate might already be in index.txt as revoked, continue
+                    }
+                    finally {
+                        if (Test-Path $passFile) {
+                            Remove-Item $passFile -Force
+                        }
+                    }
+                }
+            }
+        }
+        else {
+            Write-Host "No revoked certificates found - generating empty CRL" -ForegroundColor Gray
+        }
+        
+        # Generate the CRL file
+        $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+        $crlPath = Join-Path $Global:OVPN_CONFIG.CertPath "crl"
+        $crlFile = Join-Path $crlPath "crl.pem"
+        $configPath = Join-Path $caPath "openssl.cnf"
+        
+        # Ensure CRL directory exists
+        if (-not (Test-Path $crlPath)) {
+            New-Item -Path $crlPath -ItemType Directory -Force | Out-Null
+        }
+        
+        $caPass = Get-CAPassphrase
+        $passFile = Join-Path $env:TEMP "ca.tmp"
+        $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
+        
+        try {
+            $gencrlArgs = @(
+                "ca"
+                "-config", $configPath
+                "-gencrl"
+                "-passin", "file:$passFile"
+                "-out", $crlFile
+            )
+            Invoke-OpenSSL -Arguments $gencrlArgs
+            
+            # Deploy to server config directory
+            $serverCrlPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "crl.pem"
+            Copy-Item -Path $crlFile -Destination $serverCrlPath -Force
+            
+            Write-Host "`n[SUCCESS] CRL generated successfully" -ForegroundColor Green
+            Write-Host "  CRL Location: $crlFile" -ForegroundColor Gray
+            Write-Host "  Server CRL: $serverCrlPath" -ForegroundColor Gray
+            
+            if ($revokedClients) {
+                Write-Host "  Revoked Count: $($revokedClients.Count)" -ForegroundColor Gray
+            }
+        }
+        finally {
+            if (Test-Path $passFile) {
+                Remove-Item $passFile -Force
+            }
+        }
+    }
+    catch {
+        Write-Host "[ERROR] Failed to generate CRL: $_" -ForegroundColor Red
+        throw
+    }
+}
+
 function Get-CAPassphrase {
     [CmdletBinding()]
     param()
@@ -375,4 +556,5 @@ function Get-CertificateInfo {
     return [PSCustomObject]$info
 }
 
-Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Get-CertificateInfo
+Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Invoke-OpenSSL, Get-CertificateInfo
+

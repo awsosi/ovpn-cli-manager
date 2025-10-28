@@ -7,7 +7,7 @@ function Invoke-ServerCommand {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('config', 'start', 'stop', 'restart', 'status', 'logs')]
+        [ValidateSet('config', 'start', 'stop', 'restart', 'status', 'logs', 'setup-auto-crl')]
         [string]$SubCommand,
         
         [string[]]$Arguments,
@@ -31,8 +31,11 @@ function Invoke-ServerCommand {
             Get-OpenVPNServiceStatus
         }
         'logs' {
-            $lineCount = if ($Arguments -and $Arguments[0] -match '^\d+$') { [int]$Arguments[0] } else { 50 }
+            $lineCount = if ($Arguments -and $Arguments -match '^\d+$') { [int]$Arguments } else { 50 }
             Show-OpenVPNLogs -Lines $lineCount
+        }
+        'setup-auto-crl' {
+            Install-CRLScheduledTask
         }
     }
 }
@@ -649,6 +652,106 @@ function Show-OpenVPNLogs {
     Write-Host "`n$('='*60)`n" -ForegroundColor Cyan
 }
 
+function Install-CRLScheduledTask {
+    <#
+    .SYNOPSIS
+    Installs a scheduled task to regenerate CRL daily
+    
+    .DESCRIPTION
+    Creates a Windows Scheduled Task running as SYSTEM to automatically
+    regenerate the Certificate Revocation List (CRL) daily at 3:00 AM.
+    This ensures revoked certificates are enforced even if the server hasn't been restarted.
+    #>
+    [CmdletBinding()]
+    param()
+
+    Write-Host "`n=== Installing Automatic CRL Generation ===" -ForegroundColor Cyan
+    Write-Host "Configuring daily CRL regeneration task..." -ForegroundColor Yellow
+    
+    try {
+        # Check if running as Administrator
+        $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdmin) {
+            throw "This command requires Administrator privileges"
+        }
+        
+        # Task configuration
+        $taskName = "OpenVPN-CRL-Update"
+        $taskDescription = "Regenerates OpenVPN Certificate Revocation List (CRL) daily"
+        
+        # Get the script directory
+        $scriptPath = $PSScriptRoot
+        if (-not $scriptPath) {
+            $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
+        }
+        # Go up one level to find ovpn-mgmt.ps1
+        $mainScript = Join-Path (Split-Path -Parent $scriptPath) "ovpn-mgmt.ps1"
+        
+        if (-not (Test-Path $mainScript)) {
+            throw "Cannot find ovpn-mgmt.ps1 at: $mainScript"
+        }
+        
+        # PowerShell executable path (use pwsh for PowerShell 7+)
+        $pwshPath = (Get-Command pwsh).Source
+        
+        # Task action: Run the gen-crl command
+        $action = New-ScheduledTaskAction `
+            -Execute $pwshPath `
+            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$mainScript`" gen-crl" `
+            -WorkingDirectory (Split-Path -Parent $mainScript)
+        
+        # Task trigger: Daily at 3:00 AM
+        $trigger = New-ScheduledTaskTrigger -Daily -At 3:00AM
+        
+        # Task settings
+        $settings = New-ScheduledTaskSettingsSet `
+            -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries `
+            -StartWhenAvailable `
+            -RunOnlyIfNetworkAvailable:$false `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+        
+        # Principal: Run as SYSTEM
+        $principal = New-ScheduledTaskPrincipal `
+            -UserId "SYSTEM" `
+            -LogonType ServiceAccount `
+            -RunLevel Highest
+        
+        # Check if task already exists
+        $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($existingTask) {
+            Write-Host "  Removing existing task..." -ForegroundColor Gray
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        }
+        
+        # Register the scheduled task
+        Write-Host "  Creating scheduled task: $taskName" -ForegroundColor Gray
+        $task = Register-ScheduledTask `
+            -TaskName $taskName `
+            -Description $taskDescription `
+            -Action $action `
+            -Trigger $trigger `
+            -Settings $settings `
+            -Principal $principal
+        
+        Write-Host "`n[SUCCESS] Scheduled task installed successfully" -ForegroundColor Green
+        Write-Host "`nTask Details:" -ForegroundColor Cyan
+        Write-Host "  Name:        $taskName" -ForegroundColor Gray
+        Write-Host "  Schedule:    Daily at 3:00 AM" -ForegroundColor Gray
+        Write-Host "  Run As:      SYSTEM" -ForegroundColor Gray
+        Write-Host "  Command:     pwsh $mainScript gen-crl" -ForegroundColor Gray
+        Write-Host "`nManagement Commands:" -ForegroundColor Cyan
+        Write-Host "  View Task:   Get-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
+        Write-Host "  Run Now:     Start-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
+        Write-Host "  Remove:      Unregister-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
+        Write-Host "`nNote: The task will also run at system startup if a scheduled run was missed." -ForegroundColor Yellow
+    }
+    catch {
+        Write-Host "[ERROR] Failed to install scheduled task: $_" -ForegroundColor Red
+        throw
+    }
+}
+
 # Export all functions
 Export-ModuleMember -Function @(
     'Invoke-ServerCommand',
@@ -662,5 +765,10 @@ Export-ModuleMember -Function @(
     'Get-OpenVPNServiceStatus',
     'Show-OpenVPNLogs',
     'Show-ServerConfiguration',
-    'Get-ServerHostname'
+    'Get-ServerHostname',
+    'Set-FirewallRules',
+    'Convert-ServerArguments',
+    'Get-InteractiveServerConfig',
+    'Test-ServerConfiguration',
+    'Install-CRLScheduledTask'
 )
