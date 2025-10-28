@@ -1,763 +1,1250 @@
-# OpenVPN Management Suite for Windows Server 2025
+# OpenVPN Management Suite
 
-[![PowerShell](https://img.shields.io/badge/PowerShell-7.4%2B-blue.svg)](https://github.com/PowerShell/PowerShell)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Windows Server](https://img.shields.io/badge/Windows%20Server-2025-orange.svg)](https://www.microsoft.com/windows-server)
+A comprehensive PowerShell-based management tool for deploying, configuring, and administering OpenVPN servers on Windows Server systems with automated certificate authority management, client provisioning, and operational utilities.
 
-**A production-ready, CLI-only solution for installing, configuring, and managing OpenVPN Server on Windows Server 2025 with integrated Certificate Authority and client management.**
+**Version:** 1.0.0  
+**Platform:** Windows Server (PowerShell 7.4+)  
+**License:** Open Source
 
-## Features
+---
 
-✅ **Automated Installation** - One-command setup with all prerequisites  
-✅ **Integrated Certificate Authority** - Built-in CA with secure key management  
-✅ **Client Certificate Management** - Create, revoke, and manage client certificates  
-✅ **Secure by Default** - AES-256-GCM, TLS 1.2+, password-protected keys  
-✅ **Database-Backed** - SQLite database for client tracking and audit logs  
-✅ **Windows Service Integration** - Native Windows Service management  
-✅ **Firewall Management** - Automatic Windows Firewall configuration  
-✅ **Backup & Restore** - Complete system backup capabilities  
-✅ **Quickstart Mode** - Rapid setup for development/testing  
-✅ **Comprehensive Logging** - Rotating logs with multiple verbosity levels  
-✅ **Audit Trail** - Complete audit log of all operations  
+## Table of Contents
+
+- [Overview](#overview)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Core Features](#core-features)
+- [Project Structure](#project-structure)
+- [Usage Guide](#usage-guide)
+- [Module Documentation](#module-documentation)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+
+---
+
+## Overview
+
+The **OpenVPN Management Suite** is a production-ready automation framework designed to streamline OpenVPN deployment and administration on Windows Server. It provides a unified command-line interface for:
+
+- **Automated Installation**: Downloads and installs OpenVPN with prerequisite validation
+- **PKI Management**: Full-featured Certificate Authority with server and client certificate generation
+- **Server Configuration**: Interactive and automated server setup with flexible networking options
+- **Client Management**: Certificate lifecycle management (create, revoke, export)
+- **Data Persistence**: SQLite database for tracking clients and server configuration
+- **Backup & Recovery**: Automated backup of certificates, keys, and configurations
+- **Comprehensive Logging**: Detailed operational logging and system status monitoring
+- **Windows Integration**: Firewall rule management, service installation, and system path detection
+
+### Use Cases
+
+- **VPN Infrastructure Deployment**: Rapid setup of production VPN servers
+- **Multi-Client Provisioning**: Bulk creation and management of client certificates
+- **Operational Automation**: Scripted deployment across multiple servers
+- **Disaster Recovery**: Backup and restore complete VPN configurations
+- **Compliance Management**: Audit logging and certificate revocation tracking
+
+---
 
 ## Requirements
 
-- **Operating System:** Windows Server 2025 (build 26100+) or Windows Server 2022
-- **PowerShell:** PowerShell Core 7.4 or higher
-- **Administrator Privileges:** Required for installation and service management
-- **Internet Connection:** Required during installation for downloading OpenVPN
+### System Requirements
 
-## Quick Start
+| Component | Requirement |
+|-----------|-------------|
+| **Operating System** | Windows Server 2016 or later |
+| **PowerShell** | 7.4 or higher (not Windows PowerShell) |
+| **Administrator Access** | Required for service installation and firewall rules |
+| **Disk Space** | Minimum 500 MB for installation and certificates |
+| **Network** | Internet access for initial downloads |
 
-### Installation
+### Software Dependencies
+
+- **OpenVPN**: Automatically downloaded and installed (latest stable version)
+- **OpenSSL**: Bundled with OpenVPN or installed separately
+- **PSSQLite**: PowerShell module for SQLite database access (auto-imported)
+- **.NET Framework**: Already installed on Windows Server
+
+### Architecture
+
+The suite operates on Windows Server with:
+- PowerShell 7.4+ runtime environment
+- Administrator privileges (required operations)
+- Windows Service Controller integration
+- Windows Firewall API access
+- Local filesystem permissions for `C:\ProgramData\`
+
+---
+
+## Installation
+
+### Step 1: Download PowerShell 7.4+
+
+The suite requires PowerShell 7.4 or newer (not the built-in Windows PowerShell).
 
 ```powershell
-# Standard installation (production)
-.\ovpn-mgmt.ps1 install
+# Check current PowerShell version
+$PSVersionTable.PSVersion
 
-# Quick installation (testing/development)
-.\ovpn-mgmt.ps1 install --quickstart
+# If version is less than 7.4:
+# 1. Download from: https://github.com/PowerShell/PowerShell/releases
+# 2. Run: PowerShell-7.x.x-win-x64.msi (64-bit recommended)
+# 3. PowerShell 7 installs alongside Windows PowerShell (no replacement)
 ```
 
-### Configure Server
+### Step 2: Prepare Installation Files
+
+```powershell
+# Create working directory
+$workDir = "C:\OpenVPN-MGMT"
+New-Item -Path $workDir -ItemType Directory -Force
+
+# Copy the entire suite (ovpn-mgmt.ps1 + modules folder)
+# Directory structure should be:
+# C:\OpenVPN-MGMT\
+#   ├── ovpn-mgmt.ps1
+#   └── modules\
+#       ├── Installer.psm1
+#       ├── Uninstaller.psm1
+#       ├── ServerConfig.psm1
+#       ├── Client.psm1
+#       ├── CA.psm1
+#       ├── Database.psm1
+#       ├── Backup.psm1
+#       ├── Logging.psm1
+#       └── Utils.psm1
+```
+
+### Step 3: Run Installation
+
+```powershell
+# Open PowerShell 7.4+ (NOT Windows PowerShell)
+# Navigate to working directory
+cd C:\OpenVPN-MGMT
+
+# Run the installer
+pwsh .\ovpn-mgmt.ps1 install
+
+# Or for fast setup with extended 10-year certificate lifetimes:
+pwsh .\ovpn-mgmt.ps1 install -Quickstart
+```
+
+### Step 4: Configure Server
+
+After installation, configure the OpenVPN server:
 
 ```powershell
 # Interactive configuration
-.\ovpn-mgmt.ps1 server config
+pwsh .\ovpn-mgmt.ps1 server config
 
-# Or specify all parameters
-.\ovpn-mgmt.ps1 server config --port 1194 --protocol udp --subnet 10.8.0.0 --dns 1.1.1.1,1.0.0.1
+# Or automated configuration with custom parameters
+pwsh .\ovpn-mgmt.ps1 server config `
+    --hostname vpn.example.com `
+    --port 1194 `
+    --proto udp `
+    --subnet 10.8.0.0 `
+    --netmask 255.255.255.0 `
+    --dns 1.1.1.1,1.0.0.1 `
+    --full-tunnel
 ```
 
-### Start Server
+### Step 5: Start Server
 
 ```powershell
-.\ovpn-mgmt.ps1 server start
-.\ovpn-mgmt.ps1 server status
+# Start the OpenVPN service
+pwsh .\ovpn-mgmt.ps1 server start
+
+# Verify status
+pwsh .\ovpn-mgmt.ps1 server status
+
+# View logs
+pwsh .\ovpn-mgmt.ps1 server logs 100
 ```
 
-### Create Client
+---
+
+## Quick Start
+
+### One-Minute Setup
 
 ```powershell
-# Create client certificate
-.\ovpn-mgmt.ps1 client create john-laptop
+# 1. Install
+pwsh .\ovpn-mgmt.ps1 install -Quickstart
 
-# Export profile for distribution
-.\ovpn-mgmt.ps1 client export john-laptop
+# 2. Configure (accepts defaults)
+pwsh .\ovpn-mgmt.ps1 server config
 
-# The .ovpn file will be in: C:\Users\YourUser\Downloads\john-laptop.ovpn
+# 3. Start
+pwsh .\ovpn-mgmt.ps1 server start
+
+# 4. Create first client
+pwsh .\ovpn-mgmt.ps1 client create my-laptop
+
+# 5. Export client profile
+pwsh .\ovpn-mgmt.ps1 client export my-laptop
 ```
 
-### Manage Clients
+### Common Operations
 
 ```powershell
-# List all active clients
-.\ovpn-mgmt.ps1 client list
+# Create multiple clients
+pwsh .\ovpn-mgmt.ps1 client create client1
+pwsh .\ovpn-mgmt.ps1 client create client2
+pwsh .\ovpn-mgmt.ps1 client create client3
 
-# List including revoked clients
-.\ovpn-mgmt.ps1 client list --all
+# List active clients
+pwsh .\ovpn-mgmt.ps1 client list
 
-# Show detailed client information
-.\ovpn-mgmt.ps1 client show john-laptop
+# List all clients (including revoked)
+pwsh .\ovpn-mgmt.ps1 client list --all
 
-# Revoke a client certificate
-.\ovpn-mgmt.ps1 client revoke john-laptop
-```
+# Revoke a client (disable without deletion)
+pwsh .\ovpn-mgmt.ps1 client revoke client1
 
-### Backup & Maintenance
+# Delete a client (removes certificate and files)
+pwsh .\ovpn-mgmt.ps1 client delete client1
 
-```powershell
-# Create backup
-.\ovpn-mgmt.ps1 backup create
-
-# List backups
-.\ovpn-mgmt.ps1 backup list
+# Export client configuration for distribution
+pwsh .\ovpn-mgmt.ps1 client export my-laptop
+# Result: profile saved to profiles/my-laptop.ovpn
 
 # View system status
-.\ovpn-mgmt.ps1 status
+pwsh .\ovpn-mgmt.ps1 status
 
-# View server logs
-.\ovpn-mgmt.ps1 server logs --lines 100
+# Create backup
+pwsh .\ovpn-mgmt.ps1 backup "Monthly backup"
+
+# View available backups
+pwsh .\ovpn-mgmt.ps1 backup --list
 ```
 
-## Command Reference
+---
 
-### Installation Commands
+## Core Features
 
-| Command | Description |
-|---------|-------------|
-| `install` | Install and initialize OpenVPN server |
-| `install --quickstart` | Quick install with minimal prompts |
-| `install --force` | Force reinstall OpenVPN |
-| `uninstall` | Uninstall OpenVPN (interactive) |
-| `uninstall -KeepData` | Uninstall but preserve PKI/config |
-| `uninstall -Force` | Complete uninstall without prompts |
+### 1. Automated Installation & Deployment
 
-### Server Commands
+- **One-Command Installation**: Validates prerequisites, downloads OpenVPN, installs dependencies
+- **Version Management**: Automatic detection of existing installations
+- **Force Reinstall**: Override existing installations with `-Force` flag
+- **Quickstart Mode**: Extended certificate lifetimes for development/testing environments
+- **Update Capability**: `update` command for patching OpenVPN or OpenSSL
 
-| Command | Description |
-|---------|-------------|
-| `server config` | Configure server (interactive) |
-| `server config --show` | Display current configuration |
-| `server config [OPTIONS]` | Configure with specific options |
-| `server start` | Start OpenVPN service |
-| `server stop` | Stop OpenVPN service |
-| `server restart` | Restart OpenVPN service |
-| `server status` | Show service and connection status |
-| `server logs [--lines N]` | Display recent log entries |
+### 2. Certificate Authority Management
 
-### Client Commands
+- **Self-Signed CA**: Creates isolated, secure Certificate Authority
+- **RSA 4096-bit Encryption**: Industry-standard asymmetric cryptography
+- **SHA256 Hashing**: Modern secure hash algorithm
+- **Passphrase Protection**: CA private keys secured with encrypted passphrases
+- **Certificate Lifetime Configuration**: Adjustable validity periods (default 10 years for CA)
+- **Certificate Revocation List (CRL)**: Support for certificate revocation tracking
 
-| Command | Description |
-|---------|-------------|
-| `client create <name>` | Create new client certificate |
-| `client create <name> --quickstart` | Create with auto-generated password |
-| `client revoke <name>` | Revoke client certificate |
-| `client list` | List active clients |
-| `client list --all` | List all clients including revoked |
-| `client export <name>` | Export .ovpn profile to Downloads |
-| `client show <name>` | Show detailed client information |
+### 3. Server Configuration
 
-### Security Commands
+- **Interactive & Automated Setup**: Choose between guided wizard or command-line arguments
+- **Flexible Routing**: Split-tunnel (selective VPN) or full-tunnel (all traffic through VPN)
+- **DNS Configuration**: Push custom DNS servers to clients
+- **DNS Leak Protection**: Windows-specific `block-outside-dns` directive
+- **Network Customization**: 
+  - Subnet and netmask configuration
+  - Client pool management
+  - Route pushing and firewall rules
+- **Protocol Selection**: UDP (default, lower latency) or TCP (better firewall compatibility)
+- **Compression**: Optional LZ4 compression support
+- **Logging Levels**: Adjustable verbosity (0-11) for troubleshooting
 
-| Command | Description |
-|---------|-------------|
-| `security renew-ca` | Renew CA certificate (WARNING: invalidates all clients) |
-| `security update-crl` | Manually update Certificate Revocation List |
-| `security audit` | View audit log |
+### 4. Client Certificate Management
 
-### Backup Commands
+- **Bulk Certificate Generation**: Create multiple client certificates with one command
+- **Lifecycle Management**: 
+  - Create new certificates
+  - Export ready-to-use `.ovpn` profiles
+  - Revoke certificates (disable access without deletion)
+  - Delete certificates and associated files
+- **Profile Export**: Generates complete client configuration files with embedded certificates
+- **Name Validation**: Alphanumeric client names with hyphens/underscores (1-63 chars)
+- **Certificate Details**: View certificate expiration and status information
+- **Bulk Operations**: List all/active clients with revocation status
 
-| Command | Description |
-|---------|-------------|
-| `backup create` | Create full system backup |
-| `backup list` | List available backups |
-| `backup restore <name>` | Restore from backup |
+### 5. Data Persistence
 
-### Utility Commands
+- **SQLite Database**: Lightweight, serverless relational database
+- **Client Tracking**: Stores client names, certificate subjects, revocation status, creation dates
+- **Server Configuration**: Persists server settings (port, subnet, DNS, etc.)
+- **Query Capabilities**: Full SQL support for custom reporting
+- **Location**: `C:\ProgramData\OpenVPN-MGMT\database\clients.db`
 
-| Command | Description |
-|---------|-------------|
-| `status` | Show complete system status |
-| `help [topic]` | Display help information |
+### 6. Backup & Recovery
 
-## Configuration Options
+- **Automated Snapshots**: Backup PKI, certificates, keys, database, and configurations
+- **Timestamped Backups**: Named with `backup-YYYYMMDD-HHMMSS` format
+- **Metadata Tracking**: Backup descriptions and version information
+- **Retention Policy**: Automatic cleanup (keeps latest 10 backups)
+- **Complete Recovery**: Single point restoration for disaster recovery
+- **Location**: `C:\ProgramData\OpenVPN-MGMT\backups\`
 
-### Server Configuration Parameters
+### 7. System Monitoring & Logging
+
+- **Real-Time Status**: System, service, database, and configuration health checks
+- **Comprehensive Logging**: 
+  - Console output with color-coded severity
+  - File logging with timestamps
+  - Daily log files
+  - Configurable log levels (Debug, Info, Success, Warning, Error)
+- **Service Monitoring**: OpenVPN service status, start type, process state
+- **Certificate Verification**: CA and certificate expiration tracking
+- **Database Validation**: Client count and active connection reporting
+
+### 8. Windows Integration
+
+- **Service Management**: Install/remove Windows Service for auto-start
+- **Firewall Rules**: Automatic creation and removal of inbound rules
+- **Path Detection**: Automatic discovery of OpenVPN and OpenSSL installations
+- **Registry Access**: Version tracking and uninstall information
+- **Event Logging**: Integration with Windows Event Viewer
+- **Permissions**: Automatic permission elevation for privileged operations
+
+---
+
+## Project Structure
+
+### Directory Layout
+
+```
+OpenVPN-MGMT/
+├── ovpn-mgmt.ps1                 # Main entry point script
+├── modules/
+│   ├── Installer.psm1            # Installation and update logic
+│   ├── Uninstaller.psm1          # Uninstallation and cleanup
+│   ├── ServerConfig.psm1         # Server configuration management
+│   ├── Client.psm1               # Client certificate operations
+│   ├── CA.psm1                   # Certificate authority management
+│   ├── Database.psm1             # SQLite database operations
+│   ├── Backup.psm1               # Backup and restore functionality
+│   ├── Logging.psm1              # Logging and validation utilities
+│   └── Utils.psm1                # General utility functions
+├── README.md                      # This documentation
+└── LICENSE                        # License file
+
+# Runtime directories created at first run:
+C:\ProgramData\OpenVPN-MGMT/
+├── pki/                          # Public Key Infrastructure
+│   ├── ca/                       # Certificate Authority
+│   │   ├── ca.crt               # CA certificate
+│   │   ├── ca.key               # CA private key (encrypted)
+│   │   ├── ca.pass              # CA passphrase (if -Quickstart)
+│   │   └── openssl.cnf          # OpenSSL configuration
+│   ├── server/                  # Server certificates
+│   │   ├── server.crt           # Server certificate
+│   │   ├── server.key           # Server private key
+│   │   ├── dh2048.pem           # Diffie-Hellman parameters
+│   │   └── ta.key               # TLS-Auth key
+│   └── crl/                     # Certificate Revocation List
+│       └── crl.pem              # CRL file
+├── database/                     # Data persistence
+│   └── clients.db               # SQLite database
+├── logs/                         # Operational logs
+│   └── ovpn-mgmt-YYYY-MM-DD.log # Daily logs
+├── backups/                      # Backup snapshots
+│   └── backup-YYYYMMDD-HHMMSS/  # Timestamped backups
+├── profiles/                     # Client profiles
+│   ├── client1.ovpn             # Client configuration files
+│   ├── client2.ovpn
+│   └── ...
+└── config/                       # Configuration files
+    └── server.ovpn              # Server configuration
+
+C:\Program Files\OpenVPN\
+├── bin/                         # OpenVPN executables
+├── config/                      # Auto-load configurations
+│   └── server.ovpn              # Server config (symlinked)
+└── lib/                         # Libraries and plugins
+```
+
+### Configuration Paths
+
+| Component | Default Location | Environment | Customizable |
+|-----------|------------------|------------|:------------:|
+| **Installation Root** | `C:\ProgramData\OpenVPN-MGMT` | `$Global:OVPN_CONFIG.BasePath` | Yes |
+| **OpenVPN Config** | `C:\ProgramData\OpenVPN\config` | `$Global:OVPN_CONFIG.ConfigPath` | Yes |
+| **PKI/Certificates** | `C:\ProgramData\OpenVPN-MGMT\pki` | `$Global:OVPN_CONFIG.CertPath` | Yes |
+| **Database** | `C:\ProgramData\OpenVPN-MGMT\database\clients.db` | `$Global:OVPN_CONFIG.DatabasePath` | Yes |
+| **Logs** | `C:\ProgramData\OpenVPN-MGMT\logs` | `$Global:OVPN_CONFIG.LogPath` | Yes |
+| **Backups** | `C:\ProgramData\OpenVPN-MGMT\backups` | `$Global:OVPN_CONFIG.BackupPath` | Yes |
+| **OpenSSL Binary** | Auto-detected from PATH | `$Global:OPENSSL_PATH` | Auto |
+
+---
+
+## Usage Guide
+
+### Command-Line Interface
+
+#### Main Commands
 
 ```powershell
---port <number>           # Server port (default: 1194)
---protocol <udp|tcp>      # Protocol (default: udp)
---subnet <ip>             # VPN subnet (default: 10.8.0.0)
---netmask <mask>          # Subnet mask (default: 255.255.255.0)
---dns <ip1,ip2>           # DNS servers (default: 1.1.1.1,1.0.0.1)
---push-route <network>    # Additional routes to push to clients
---log-level <0-11>        # OpenVPN log verbosity (default: 3)
---max-clients <number>    # Maximum concurrent clients (default: 100)
+pwsh .\ovpn-mgmt.ps1 [command] [subcommand] [arguments] [options]
 ```
 
-### Security Configuration
+#### Global Options
 
-#### Default Mode (Production)
-- **CA Key Lifetime:** 10 years (3650 days)
-- **Server Certificate:** 2.25 years (825 days)
-- **Client Certificates:** 1 year (365 days)
-- **Key Encryption:** Password-protected (interactive prompts)
-- **Minimum Password Length:** 8 characters
+| Option | Usage | Description |
+|--------|-------|-------------|
+| `-Quickstart` | `install -Quickstart` | Extended key lifetimes (10 years) for testing |
+| `-Force` | `install -Force` | Force reinstall/removal without confirmation |
+| `-KeepData` | `uninstall -KeepData` | Preserve PKI and configs during uninstall |
 
-#### Quickstart Mode (Testing)
-- **CA Key Lifetime:** 10 years (3650 days)
-- **Server Certificate:** 10 years (3650 days)
-- **Client Certificates:** 10 years (3650 days)
-- **Key Encryption:** Auto-generated 32-character passwords (saved to files)
-- **No Interactive Prompts:** Fully automated
+### Command Reference
 
-#### Cryptographic Standards
-- **RSA Key Size:** 4096 bits
-- **CA Key Encryption:** AES-256
-- **Client Key Encryption:** AES-256
-- **VPN Cipher:** AES-256-GCM
-- **HMAC Authentication:** SHA256
-- **TLS Version:** 1.2 minimum
-- **DH Parameters:** 2048 bits
-- **TLS-Auth:** Enabled (additional HMAC signature)
+#### Installation & Setup
 
-## Directory Structure
+```powershell
+# Install OpenVPN and initialize PKI
+pwsh .\ovpn-mgmt.ps1 install
 
-```
-C:\ProgramData\OpenVPN-MGMT\
-├── pki\                              # Public Key Infrastructure
-│   ├── ca\                          # Certificate Authority
-│   │   ├── ca.key                   # CA private key (encrypted)
-│   │   ├── ca.crt                   # CA certificate
-│   │   ├── ca.pass                  # CA passphrase (quickstart mode)
-│   │   ├── openssl.cnf              # OpenSSL configuration
-│   │   ├── serial                   # Certificate serial number tracker
-│   │   └── index.txt                # CA database
-│   ├── server\                      # Server certificates
-│   │   ├── server.key               # Server private key
-│   │   ├── server.crt               # Server certificate
-│   │   ├── dh2048.pem              # Diffie-Hellman parameters
-│   │   └── ta.key                   # TLS-Auth key
-│   ├── clients\                     # Client certificates
-│   │   ├── client-name\
-│   │   │   ├── client-name.key      # Client private key (encrypted)
-│   │   │   ├── client-name.crt      # Client certificate
-│   │   │   ├── client-name.csr      # Certificate signing request
-│   │   │   ├── client-name.ovpn     # OpenVPN profile
-│   │   │   └── password.txt         # Password file (quickstart mode)
-│   └── crl\                         # Certificate Revocation
-│       └── crl.pem                  # Certificate Revocation List
-├── database\
-│   └── clients.db                   # SQLite database
-├── logs\
-│   └── ovpn-mgmt-YYYYMMDD.log      # Daily log files
-└── backups\
-    └── backup-YYYYMMDD-HHMMSS.zip  # System backups
+# Install with extended certificate lifetimes
+pwsh .\ovpn-mgmt.ps1 install -Quickstart
 
-C:\ProgramData\OpenVPN\config\
-└── server.ovpn                      # OpenVPN server configuration
+# Force reinstall (overwrite existing)
+pwsh .\ovpn-mgmt.ps1 install -Force
+
+# Update OpenVPN to latest version
+pwsh .\ovpn-mgmt.ps1 update
+
+# Update only OpenSSL
+pwsh .\ovpn-mgmt.ps1 update --openssl
+
+# Uninstall and remove all data
+pwsh .\ovpn-mgmt.ps1 uninstall -Force
+
+# Uninstall but preserve certificates/config
+pwsh .\ovpn-mgmt.ps1 uninstall -KeepData
 ```
 
-## Architecture
+#### Server Management
 
-### Module Overview
+```powershell
+# Interactive server configuration
+pwsh .\ovpn-mgmt.ps1 server config
 
-```
-openvpn-mgmt-windows-suite/
-│
-├── ovpn-mgmt.ps1                    # Main entry point and command router
-│
-├── modules/
-│   ├── Installer/                   # Installation and prerequisites
-│   │   └── Installer.psm1
-│   │
-│   ├── ServerConfig/                # Server configuration management
-│   │   └── ServerConfig.psm1
-│   │
-│   ├── ClientManagement/            # Client certificate lifecycle
-│   │   └── ClientManagement.psm1
-│   │
-│   ├── Security/                    # CA, CRL, and cryptographic operations
-│   │   ├── CA.psm1
-│   │   └── CRL.psm1
-│   │
-│   ├── Database/                    # SQLite operations
-│   │   └── Database.psm1
-│   │
-│   └── Utils/                       # Utilities
-│       ├── Logging.psm1            # Logging with rotation
-│       ├── Validation.psm1         # Input validation
-│       ├── Network.psm1            # Network utilities
-│       └── Backup.psm1             # Backup operations
+# Show current configuration
+pwsh .\ovpn-mgmt.ps1 server config --show
+
+# Start OpenVPN service
+pwsh .\ovpn-mgmt.ps1 server start
+
+# Stop OpenVPN service
+pwsh .\ovpn-mgmt.ps1 server stop
+
+# Restart OpenVPN service
+pwsh .\ovpn-mgmt.ps1 server restart
+
+# Show service status
+pwsh .\ovpn-mgmt.ps1 server status
+
+# Show last 100 log lines
+pwsh .\ovpn-mgmt.ps1 server logs 100
+
+# Show last 50 log lines (default)
+pwsh .\ovpn-mgmt.ps1 server logs
 ```
 
-## Database Schema
+#### Client Management
 
-### Tables
+```powershell
+# Create new client certificate
+pwsh .\ovpn-mgmt.ps1 client create client-name
 
-**clients** - Client certificate tracking
+# Create with extended lifetime (Quickstart mode)
+pwsh .\ovpn-mgmt.ps1 client create client-name -Quickstart
+
+# List active clients only
+pwsh .\ovpn-mgmt.ps1 client list
+
+# List all clients (including revoked)
+pwsh .\ovpn-mgmt.ps1 client list --all
+
+# Show detailed client information
+pwsh .\ovpn-mgmt.ps1 client show client-name
+
+# Export client profile (.ovpn file)
+pwsh .\ovpn-mgmt.ps1 client export client-name
+
+# Revoke client (disable without deletion)
+pwsh .\ovpn-mgmt.ps1 client revoke client-name
+
+# Delete client (remove certificate and files)
+pwsh .\ovpn-mgmt.ps1 client delete client-name
+```
+
+#### Backup & Recovery
+
+```powershell
+# Create backup with description
+pwsh .\ovpn-mgmt.ps1 backup "Weekly backup"
+
+# Create backup with auto-generated name
+pwsh .\ovpn-mgmt.ps1 backup
+
+# List available backups
+pwsh .\ovpn-mgmt.ps1 backup --list
+```
+
+#### System Operations
+
+```powershell
+# Show comprehensive system status
+pwsh .\ovpn-mgmt.ps1 status
+
+# Show help/usage information
+pwsh .\ovpn-mgmt.ps1 help
+pwsh .\ovpn-mgmt.ps1
+```
+
+---
+
+## Module Documentation
+
+### Main Script: `ovpn-mgmt.ps1`
+
+**Purpose**: Command dispatcher and global configuration  
+**Responsibilities**:
+- Parse command-line arguments
+- Validate PowerShell version (7.4+ required)
+- Initialize global configuration paths
+- Load module files dynamically
+- Route commands to appropriate modules
+- Handle errors and display help
+
+**Key Components**:
+- PowerShell 7.4+ version check with helpful error messages
+- Global configuration hashtable (`$Global:OVPN_CONFIG`)
+- Module auto-discovery and loading
+- Command validation and routing
+- Help system
+
+---
+
+### Module: `Installer.psm1`
+
+**Purpose**: OpenVPN installation, initialization, and software updates  
+**Key Functions**:
+- `Invoke-Installation`: Main installation orchestrator
+- `Initialize-Database`: Create SQLite schema with client and config tables
+- `Initialize-Directories`: Create required directory structures
+- `Invoke-Update`: Update OpenVPN or OpenSSL to latest versions
+- `Test-OpenVPNInstalled`: Verify existing installation
+- `Download-OpenVPN`: Retrieve latest stable release
+
+**Operations**:
+1. Validates system prerequisites
+2. Creates PKI directory structure
+3. Downloads OpenVPN MSI installer
+4. Executes silent installation
+5. Initializes Certificate Authority
+6. Creates server certificates and DH parameters
+7. Initializes SQLite database
+8. Configures Windows Service
+9. Sets up firewall rules
+
+**Database Schema** (initialized):
 ```sql
 CREATE TABLE clients (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    client_name TEXT UNIQUE NOT NULL,
-    common_name TEXT UNIQUE NOT NULL,
-    serial_number TEXT UNIQUE NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
-    created_date TEXT NOT NULL,
-    expiry_date TEXT NOT NULL,
-    revoked_date TEXT,
-    key_lifetime INTEGER NOT NULL,
-    notes TEXT
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    subject TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME,
+    is_revoked INTEGER DEFAULT 0
 );
-```
 
-**server_config** - Server configuration
-```sql
 CREATE TABLE server_config (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    hostname TEXT NOT NULL,
-    port INTEGER NOT NULL,
-    protocol TEXT NOT NULL,
-    subnet TEXT NOT NULL,
-    netmask TEXT NOT NULL,
-    dns_servers TEXT NOT NULL,
-    max_clients INTEGER NOT NULL,
-    log_level INTEGER NOT NULL,
-    push_routes TEXT,
-    updated_date TEXT NOT NULL
+    config_key TEXT PRIMARY KEY,
+    config_value TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 ```
 
-**audit_log** - Audit trail
+---
+
+### Module: `Uninstaller.psm1`
+
+**Purpose**: Clean removal of OpenVPN and optional data cleanup  
+**Key Functions**:
+- `Invoke-Uninstallation`: Main uninstall orchestrator
+- `Stop-OpenVPNServiceForUninstall`: Graceful service shutdown
+- `Remove-FirewallRules`: Clean firewall rule removal
+- `Uninstall-OpenVPN`: MSI-based uninstallation
+- `Remove-OpenVPNData`: Complete PKI and config removal
+- `Remove-SystemEntries`: Registry and environment cleanup
+
+**Operations**:
+1. Prompts for confirmation (unless `-Force` used)
+2. Stops OpenVPN service
+3. Removes firewall rules
+4. Uninstalls OpenVPN software via MSI
+5. Optionally removes all PKI and configuration data
+6. Cleans registry entries
+7. Displays uninstall summary
+
+**Options**:
+- `-KeepData`: Preserve PKI and configs for later recovery
+- `-Force`: Skip confirmation prompt
+
+---
+
+### Module: `ServerConfig.psm1`
+
+**Purpose**: OpenVPN server configuration and management  
+**Key Functions**:
+- `Invoke-ServerCommand`: Command router for server operations
+- `Set-ServerConfiguration`: Interactive or automated server setup
+- `Get-ServerConfiguration`: Retrieve saved server configuration
+- `New-ServerConfig`: Generate server.ovpn configuration file
+- `Save-ServerConfiguration`: Persist configuration to database
+- `Get-InteractiveServerConfig`: Guided configuration wizard
+- `Test-ServerConfiguration`: Validate configuration parameters
+- `Start/Stop/Restart-OpenVPNService`: Service lifecycle
+- `Get-OpenVPNServiceStatus`: Current service state
+- `Show-OpenVPNLogs`: Display server logs
+- `Set-FirewallRules`: Windows Firewall configuration
+
+**Configuration Options**:
+- **Hostname**: Server FQDN or IP for client configs
+- **Port**: UDP/TCP port (1-65535, default 1194)
+- **Protocol**: UDP (default) or TCP
+- **Subnet**: VPN client subnet (default 10.8.0.0)
+- **Netmask**: Subnet mask (default 255.255.255.0)
+- **DNS Servers**: List of DNS servers to push to clients
+- **Tunnel Mode**: 
+  - Split-tunnel (only VPN traffic routed through VPN)
+  - Full-tunnel (all traffic through VPN)
+- **Compression**: Enable/disable LZ4 compression
+- **DNS Leak Protection**: Windows-specific DNS lock
+- **Max Clients**: Maximum concurrent connections
+- **Log Level**: Verbosity (0-11)
+
+**Configuration File Generated**:
+- **Path**: `C:\ProgramData\OpenVPN\config\server.ovpn`
+- **Format**: Standard OpenVPN configuration with security hardening
+- **Security**: AES-256-GCM cipher, SHA256 auth, TLS 1.2+
+- **Auto-Load**: Copied to `C:\Program Files\OpenVPN\config-auto\`
+
+---
+
+### Module: `Client.psm1`
+
+**Purpose**: Client certificate lifecycle and profile management  
+**Key Functions**:
+- `Invoke-ClientCommand`: Command router for client operations
+- `New-ClientCertificate`: Generate new client certificate
+- `Revoke-ClientCertificate`: Mark certificate as revoked
+- `Delete-ClientCertificate`: Remove certificate and files
+- `Export-ClientProfile`: Generate .ovpn profile file
+- `Get-ClientList`: List all clients (active/revoked)
+- `Get-ClientDetails`: Display certificate information
+- `Show-ClientDetails`: Formatted client information display
+- `Update-ClientDatabase`: Record certificate in database
+
+**Client Operations**:
+1. **Create**: 
+   - Generates RSA 4096-bit private key
+   - Creates certificate signing request
+   - Signs with CA certificate
+   - Records in database
+   - Default 825-day validity (2.25 years)
+   
+2. **Export**:
+   - Embeds CA certificate
+   - Embeds server certificate
+   - Embeds client certificate and key
+   - Embeds TLS-Auth key
+   - Generates ready-to-use .ovpn file
+   - Includes server connection details
+
+3. **Revoke**:
+   - Updates database status
+   - Updates CRL
+   - Prevents new connections
+   - Retains certificate record for audit
+
+4. **Delete**:
+   - Removes certificate files
+   - Removes database record
+   - Removes client profile
+   - Complete cleanup
+
+**Profile Export Format**:
+Generates complete `.ovpn` configuration with:
+- Server connection information
+- Inline certificates and keys (no external files needed)
+- Security directives
+- DNS and routing configuration
+- TLS-Auth key
+- Client-specific settings
+
+---
+
+### Module: `CA.psm1`
+
+**Purpose**: Certificate Authority lifecycle management  
+**Key Functions**:
+- `Initialize-CA`: Create new Certificate Authority
+- `New-ServerCertificate`: Generate server certificate
+- `Initialize-CRL`: Create Certificate Revocation List
+- `Get-CAPassphrase`: Retrieve or prompt for CA passphrase
+- `Invoke-OpenSSL`: Execute OpenSSL commands with error handling
+- `Get-CertificateInfo`: Extract certificate details
+
+**CA Operations**:
+1. **Initialization**:
+   - Generates 4096-bit RSA private key (encrypted with AES-256)
+   - Creates self-signed X.509 certificate
+   - Configures OpenSSL policy
+   - Initializes certificate database
+   - Sets up serial number tracking
+
+2. **Server Certificate**:
+   - Generates server private key
+   - Creates certificate signing request
+   - Signs with CA using SHA-256
+   - Generates Diffie-Hellman parameters (2048-bit)
+   - Creates TLS-Auth key
+
+3. **Client Certificate** (handled by Client module):
+   - Generates client private key
+   - Creates CSR
+   - Signs with CA
+
+4. **Certificate Revocation**:
+   - Maintains CRL.pem file
+   - Updates revocation list
+   - Optionally enforces CRL in server config
+
+**Security Features**:
+- **Encryption**: AES-256 for private keys
+- **Hashing**: SHA-256 for signatures
+- **Key Size**: 4096-bit RSA (industry standard)
+- **Passphrase**: 8+ character minimum
+- **Quickstart**: Auto-generates passphrase (stored securely)
+
+**Certificate Validity**:
+- CA: 10 years (3650 days)
+- Server: 2.25 years (825 days) or 10 years in Quickstart mode
+- Client: 2.25 years (825 days) or 10 years in Quickstart mode
+
+---
+
+### Module: `Database.psm1`
+
+**Purpose**: SQLite database operations for data persistence  
+**Key Functions**:
+- `Initialize-Database`: Create database schema
+- `Add-ClientToDatabase`: Insert new client record
+- `Get-ClientFromDatabase`: Query client information
+- `Update-ClientStatus`: Mark client as revoked/active
+- `Get-AllClients`: Retrieve all clients
+- `Get-ActiveClients`: Retrieve active (non-revoked) clients
+- `Remove-ClientFromDatabase`: Delete client record
+- `Get-ServerConfig`: Retrieve server configuration
+- `Save-ServerConfig`: Persist server configuration
+
+**Database Location**: `C:\ProgramData\OpenVPN-MGMT\database\clients.db`
+
+**Database Schema**:
 ```sql
-CREATE TABLE audit_log (
+-- Clients table
+CREATE TABLE clients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT NOT NULL,
-    action TEXT NOT NULL,
-    entity_type TEXT NOT NULL,
-    entity_name TEXT NOT NULL,
-    details TEXT,
-    user TEXT NOT NULL
+    name TEXT UNIQUE NOT NULL,
+    subject TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME,
+    is_revoked INTEGER DEFAULT 0,
+    revoked_at DATETIME
 );
+
+-- Server configuration (key-value store)
+CREATE TABLE server_config (
+    config_key TEXT PRIMARY KEY,
+    config_value TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for performance
+CREATE INDEX idx_clients_name ON clients(name);
+CREATE INDEX idx_clients_revoked ON clients(is_revoked);
 ```
 
-## Client Profile (.ovpn) Template
+**Data Types**:
+- **Clients**: Name, certificate subject, timestamps, revocation status
+- **Config**: Hostname, port, protocol, subnet, DNS, tunnel mode, etc.
+- **Retention**: Permanent record keeping for audit trails
 
-```conf
-##############################################
-# OpenVPN Client Configuration
-# Client: {CLIENT_NAME}
-# Generated: {TIMESTAMP}
-##############################################
+---
 
-client
+### Module: `Backup.psm1`
+
+**Purpose**: Backup and restore complete VPN configurations  
+**Key Functions**:
+- `Invoke-Backup`: Create timestamped backup
+- `Show-Backups`: List available backups
+- `Limit-BackupCount`: Enforce retention policy
+
+**Backup Contents**:
+1. **PKI Directory**
+   - CA certificate and private key
+   - Server certificates and keys
+   - DH parameters
+   - TLS-Auth key
+   - Certificate Revocation List
+
+2. **Database**
+   - SQLite database (clients.db)
+   - Complete client records
+   - Configuration history
+
+3. **Server Configuration**
+   - server.ovpn file
+   - OpenSSL configuration
+
+4. **Client Profiles**
+   - Generated .ovpn files
+   - Ready for distribution
+
+5. **Metadata**
+   - Backup timestamp
+   - Description
+   - Version information
+   - manifest.json file
+
+**Backup Naming**: `backup-YYYYMMDD-HHMMSS`  
+**Storage**: `C:\ProgramData\OpenVPN-MGMT\backups\`  
+**Retention**: Automatic cleanup (keeps latest 10 backups)  
+**Manual Backup**:
+```powershell
+pwsh .\ovpn-mgmt.ps1 backup "Descriptive backup name"
+```
+
+**Location-to-Backup Mapping**:
+| Component | Source | Backup Location |
+|-----------|--------|-----------------|
+| PKI | `$OVPN_CONFIG.CertPath` | `backup-X/pki/` |
+| Database | `$OVPN_CONFIG.DatabasePath` | `backup-X/database/` |
+| Config | `$OVPN_CONFIG.ConfigPath` | `backup-X/config/` |
+| Profiles | `$OVPN_CONFIG.BasePath/profiles` | `backup-X/profiles/` |
+
+---
+
+### Module: `Logging.psm1`
+
+**Purpose**: Comprehensive logging, validation, and utility functions  
+**Key Functions**:
+- `Initialize-Logging`: Setup logging system
+- `Write-Log`: Write timestamped log entries
+- `Test-IPAddress`: Validate IP address format
+- `Test-SubnetMask`: Validate subnet mask
+- `Test-PortNumber`: Validate port number (1-65535)
+- `Test-ClientNameValid`: Validate client name format
+- `Get-ServerHostname`: Detect server FQDN
+- `Get-PublicIPAddress`: Retrieve public IP
+- `Get-LocalIPAddresses`: Get all local IPv4 addresses
+- `Test-PortOpen`: Check port connectivity
+- `New-RandomPassword`: Generate secure passwords
+- `Get-SecureString`: Prompt for secure password
+- `ConvertTo-PlainText`: Convert SecureString to plaintext
+- `Show-SystemStatus`: Comprehensive status report
+- `Get-CertificateInfo`: Extract certificate metadata
+
+**Logging Features**:
+- **Output Destination**: Console (color-coded) + file (timestamped)
+- **Log Levels**: Debug, Info, Success, Warning, Error
+- **Log Location**: `C:\ProgramData\OpenVPN-MGMT\logs\ovpn-mgmt-YYYY-MM-DD.log`
+- **Format**: `[YYYY-MM-DD HH:MM:SS] [LEVEL] Message`
+- **Color Coding**:
+  - Gray: Debug
+  - White: Info
+  - Green: Success
+  - Yellow: Warning
+  - Red: Error
+
+**Validation Functions**:
+- IP address format (IPv4 only)
+- Subnet mask (24 valid masks supported)
+- Port numbers (1-65535)
+- Client names (alphanumeric + hyphen/underscore, 1-63 chars)
+
+**System Status Report**:
+Displays:
+- OS version and PowerShell version
+- OpenVPN service status and start type
+- CA initialization status and expiration
+- Database status and client count
+- Server configuration status
+
+---
+
+### Module: `Utils.psm1`
+
+**Purpose**: General utility functions for system operations  
+**Key Functions**:
+- `Show-SystemStatus`: Comprehensive system health check
+- `Get-CertificateInfo`: Parse X.509 certificate details
+- `Test-IPAddress`: IP address validation
+- `Test-SubnetMask`: Subnet mask validation
+- `Test-PortNumber`: Port number validation
+- `Test-ClientNameValid`: Client naming convention validation
+- `Get-ServerHostname`: Server FQDN detection
+- `Get-PublicIPAddress`: Retrieve server's public IP
+
+**System Status Checks**:
+1. **System Information**: OS, computer name, PowerShell version
+2. **OpenVPN Service**: Status, start type, process state
+3. **Certificate Authority**: Initialization status, expiration date
+4. **Database**: Initialization, client count (total/active)
+5. **Server Configuration**: Config file presence and location
+
+---
+
+## Configuration
+
+### Global Configuration
+
+Edit `$Global:OVPN_CONFIG` in `ovpn-mgmt.ps1` to customize paths:
+
+```powershell
+$Global:OVPN_CONFIG = @{
+    Version           = "1.0.0"
+    BasePath          = "C:\ProgramData\OpenVPN-MGMT"      # Main installation root
+    ConfigPath        = "C:\ProgramData\OpenVPN\config"    # Server config location
+    CertPath          = "C:\ProgramData\OpenVPN-MGMT\pki"  # PKI/certificate store
+    DatabasePath      = "C:\ProgramData\OpenVPN-MGMT\database\clients.db"
+    LogPath           = "C:\ProgramData\OpenVPN-MGMT\logs"
+    BackupPath        = "C:\ProgramData\OpenVPN-MGMT\backups"
+    OpenVPNUrl        = "https://openvpn.net/downloads/openvpn-latest-stable.msi"
+    MinPowerShellVer  = "7.4"
+    RequiredModules   = @('PSSQLite')
+}
+```
+
+### Server Configuration File
+
+Located at: `C:\ProgramData\OpenVPN\config\server.ovpn`
+
+Key directives:
+```ini
+# Network
+port 1194
+proto udp
 dev tun
-proto {PROTOCOL}
-remote {SERVER_HOST} {SERVER_PORT}
-resolv-retry infinite
-nobind
-persist-key
-persist-tun
+server 10.8.0.0 255.255.255.0
 
 # Security
 cipher AES-256-GCM
 auth SHA256
-key-direction 1
-remote-cert-tls server
-
-# Compression
-compress lz4-v2
-push "compress lz4-v2"
-
-# Logging
-verb 3
-mute 20
-
-# Windows-specific
-windows-driver wintun
-
-<ca>
-{CA_CERTIFICATE}
-</ca>
-
-<cert>
-{CLIENT_CERTIFICATE}
-</cert>
-
-<key>
-{CLIENT_PRIVATE_KEY}
-</key>
-
-<tls-auth>
-{TLS_AUTH_KEY}
-</tls-auth>
-```
-
-## Server Configuration Template
-
-```conf
-##############################################
-# OpenVPN Server Configuration
-# Server: {HOSTNAME}
-# Generated: {TIMESTAMP}
-##############################################
-
-# Network Settings
-port {PORT}
-proto {PROTOCOL}
-dev tun
-topology subnet
-
-# IP Pool
-server {SUBNET} {NETMASK}
-ifconfig-pool-persist ipp.txt
-
-# DNS
-push "dhcp-option DNS {DNS1}"
-push "dhcp-option DNS {DNS2}"
-
-# Client Settings
-client-to-client
-keepalive 10 120
-max-clients {MAX_CLIENTS}
-
-# Certificates and Keys
-ca "C:\ProgramData\OpenVPN-MGMT\pki\ca\ca.crt"
-cert "C:\ProgramData\OpenVPN-MGMT\pki\server\server.crt"
-key "C:\ProgramData\OpenVPN-MGMT\pki\server\server.key"
-dh "C:\ProgramData\OpenVPN-MGMT\pki\server\dh2048.pem"
-
-# TLS Security
-tls-auth "C:\ProgramData\OpenVPN-MGMT\pki\server\ta.key" 0
 tls-version-min 1.2
-
-# Cipher and Authentication
-cipher AES-256-GCM
-auth SHA256
 tls-cipher TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384
 
-# Certificate Revocation
-crl-verify "C:\ProgramData\OpenVPN-MGMT\pki\crl\crl.pem"
+# Certificates
+ca "path/to/ca.crt"
+cert "path/to/server.crt"
+key "path/to/server.key"
+dh "path/to/dh2048.pem"
+tls-auth "path/to/ta.key" 0
 
-# Compression
-compress lz4-v2
-push "compress lz4-v2"
+# Routing
+push "redirect-gateway def1"
+push "dhcp-option DNS 1.1.1.1"
 
-# Privileges
-user "NT AUTHORITY\NETWORK SERVICE"
-
-# Logging
-verb {LOG_LEVEL}
-status openvpn-status.log
-log-append openvpn.log
-mute 20
-
-# Performance
-sndbuf 393216
-rcvbuf 393216
-push "sndbuf 393216"
-push "rcvbuf 393216"
-fast-io
-
-# Prevent DNS leaks on client
-push "block-outside-dns"
-push "register-dns"
-
-# Scripting
-script-security 2
-
-# Windows-specific
-windows-driver wintun
+# Client Management
+max-clients 100
+client-to-client
+keepalive 10 120
 ```
 
-## Usage Examples
+### Firewall Rules
 
-### Example 1: Basic Setup
+Automatically created during installation:
+- **Rule Name**: OpenVPN UDP/TCP
+- **Direction**: Inbound
+- **Protocol**: UDP or TCP (based on server config)
+- **Port**: Configurable (default 1194)
+- **Action**: Allow
+- **Profile**: All (Domain, Private, Public)
 
-```powershell
-# Install with defaults
-.\ovpn-mgmt.ps1 install
-
-# Configure server
-.\ovpn-mgmt.ps1 server config --port 1194 --protocol udp
-
-# Start server
-.\ovpn-mgmt.ps1 server start
-
-# Create clients
-.\ovpn-mgmt.ps1 client create alice-laptop
-.\ovpn-mgmt.ps1 client create bob-desktop
-.\ovpn-mgmt.ps1 client create charlie-phone
-
-# List clients
-.\ovpn-mgmt.ps1 client list
-```
-
-### Example 2: Custom Configuration
-
-```powershell
-# Install
-.\ovpn-mgmt.ps1 install
-
-# Configure with custom settings
-.\ovpn-mgmt.ps1 server config `
-    --port 443 `
-    --protocol tcp `
-    --subnet 10.9.0.0 `
-    --netmask 255.255.255.0 `
-    --dns 8.8.8.8,8.8.4.4 `
-    --max-clients 50 `
-    --log-level 4
-
-# Start server
-.\ovpn-mgmt.ps1 server start
-```
-
-### Example 3: Client Management Workflow
-
-```powershell
-# Create client
-.\ovpn-mgmt.ps1 client create employee-laptop
-
-# Export profile
-.\ovpn-mgmt.ps1 client export employee-laptop
-# Profile saved to: C:\Users\Admin\Downloads\employee-laptop.ovpn
-
-# Later, if device is compromised
-.\ovpn-mgmt.ps1 client revoke employee-laptop
-
-# Verify revocation
-.\ovpn-mgmt.ps1 client list --all
-
-# Create replacement
-.\ovpn-mgmt.ps1 client create employee-laptop-new
-```
-
-### Example 4: Maintenance Operations
-
-```powershell
-# Create scheduled backup
-.\ovpn-mgmt.ps1 backup create
-
-# Check system status
-.\ovpn-mgmt.ps1 status
-
-# View recent activity
-.\ovpn-mgmt.ps1 server logs --lines 50
-
-# Update CRL after revocations
-.\ovpn-mgmt.ps1 security update-crl
-
-# Restart server to apply changes
-.\ovpn-mgmt.ps1 server restart
-```
-
-### Example 5: Quickstart Mode (Testing)
-
-```powershell
-# Rapid setup for testing
-.\ovpn-mgmt.ps1 install --quickstart
-
-# Auto-configure
-.\ovpn-mgmt.ps1 server config
-
-# Start
-.\ovpn-mgmt.ps1 server start
-
-# Create test clients (auto-generated passwords)
-.\ovpn-mgmt.ps1 client create test-client1 --quickstart
-.\ovpn-mgmt.ps1 client create test-client2 --quickstart
-
-# Passwords saved in: C:\ProgramData\OpenVPN-MGMT\pki\clients\*/password.txt
-```
+---
 
 ## Troubleshooting
 
 ### Common Issues
 
-#### Issue: OpenVPN service won't start
-```powershell
-# Check configuration syntax
-.\ovpn-mgmt.ps1 server config --show
+#### PowerShell Version Error
 
-# View detailed logs
-.\ovpn-mgmt.ps1 server logs --lines 100
-
-# Verify certificates
-Get-ChildItem C:\ProgramData\OpenVPN-MGMT\pki\server\
+**Problem**: 
+```
+This script requires PowerShell 7.4 or higher.
+Current version: 5.1.19041.xxxx
 ```
 
-#### Issue: Client cannot connect
-```powershell
-# Check if client is revoked
-.\ovpn-mgmt.ps1 client show client-name
+**Solution**:
+1. Download PowerShell 7.4+ from https://github.com/PowerShell/PowerShell/releases
+2. Run the MSI installer
+3. Use `pwsh.exe` instead of `powershell.exe`:
+   ```powershell
+   pwsh .\ovpn-mgmt.ps1 install
+   ```
 
-# Verify firewall rules
-Get-NetFirewallRule -DisplayName "OpenVPN*"
+#### OpenSSL Not Found
 
-# Check server status
-.\ovpn-mgmt.ps1 server status
-
-# Review connection logs
-.\ovpn-mgmt.ps1 server logs
+**Problem**:
+```
+OpenSSL not found. Please install OpenVPN first.
 ```
 
-#### Issue: Certificate expiration
-```powershell
-# Check certificate expiry
-.\ovpn-mgmt.ps1 status
+**Solution**:
+- OpenSSL is bundled with OpenVPN
+- Run `pwsh .\ovpn-mgmt.ps1 install` first
+- Manually add OpenSSL to PATH if needed
 
-# Renew server certificate (requires CA password)
-.\ovpn-mgmt.ps1 security renew-ca
+#### Database Locked Error
 
-# Recreate all client certificates
-# Note: This invalidates existing certificates
+**Problem**:
+```
+Database file is locked
 ```
 
-#### Issue: Lost CA password
-```powershell
-# If quickstart mode was used, password is in:
-Get-Content C:\ProgramData\OpenVPN-MGMT\pki\ca\ca.pass
+**Solution**:
+1. Stop OpenVPN service: `pwsh .\ovpn-mgmt.ps1 server stop`
+2. Close any database browser applications
+3. Retry the operation
+4. Restart service: `pwsh .\ovpn-mgmt.ps1 server start`
 
-# Otherwise, CA must be regenerated (destroys all certificates)
-.\ovpn-mgmt.ps1 security renew-ca
+#### Certificate Generation Timeout
+
+**Problem**:
+```
+OpenSSL command timeout while generating DH parameters
 ```
 
-### Debug Mode
+**Solution**:
+- DH parameter generation takes 5-10 minutes on slower systems
+- Be patient; don't interrupt the process
+- On very slow systems, manually generate with:
+  ```powershell
+  & "C:\Program Files\OpenSSL-Win64\bin\openssl.exe" dhparam -out dh1024.pem 1024
+  ```
 
-Enable verbose logging:
-```powershell
-# Set debug level
-$VerbosePreference = "Continue"
-$DebugPreference = "Continue"
+#### Firewall Rule Creation Fails
 
-# Run command
-.\ovpn-mgmt.ps1 client create test-client
+**Problem**:
+```
+Failed to create firewall rule
 ```
 
-### Log Locations
+**Solution**:
+1. Run PowerShell as Administrator
+2. Check Windows Firewall is running:
+   ```powershell
+   Get-Service WinRM
+   ```
+3. Manually create rule:
+   ```powershell
+   New-NetFirewallRule -DisplayName "OpenVPN UDP" `
+     -Direction Inbound -Protocol UDP -LocalPort 1194 -Action Allow
+   ```
 
-- **Management Suite Logs:** `C:\ProgramData\OpenVPN-MGMT\logs\`
-- **OpenVPN Server Logs:** `C:\ProgramData\OpenVPN\config\openvpn.log`
-- **Windows Event Log:** Application log, source "OpenVPN"
+#### Service Start Failure
 
-## Security Best Practices
-
-### Production Deployment
-
-1. **Use Default Mode** (not quickstart) for production
-2. **Strong Passphrases** - Use 16+ character passwords
-3. **Regular Certificate Rotation** - Renew client certs annually
-4. **Enable CRL Checking** - Always enabled by default
-5. **Firewall Configuration** - Limit OpenVPN port access to known IPs
-6. **Regular Backups** - Schedule weekly backups
-7. **Audit Log Review** - Regularly review `security audit` output
-8. **Key Storage** - Secure CA passphrase in enterprise password vault
-9. **Certificate Monitoring** - Monitor expiry dates via `status` command
-10. **Revocation Process** - Immediately revoke compromised certificates
-
-### Network Security
-
-```powershell
-# Restrict OpenVPN access to specific IPs
-New-NetFirewallRule -DisplayName "OpenVPN - Restricted" `
-    -Direction Inbound `
-    -Protocol UDP `
-    -LocalPort 1194 `
-    -RemoteAddress 203.0.113.0/24 `
-    -Action Allow
-
-# Block all other access
-New-NetFirewallRule -DisplayName "OpenVPN - Block Others" `
-    -Direction Inbound `
-    -Protocol UDP `
-    -LocalPort 1194 `
-    -Action Block
+**Problem**:
+```
+Failed to start OpenVPN service
 ```
 
-### Automated Backup Schedule
+**Solution**:
+1. Check service exists:
+   ```powershell
+   Get-Service OpenVPNService
+   ```
+2. View error in Event Viewer:
+   ```powershell
+   Get-EventLog -LogName System -Source Service*
+   ```
+3. Check server config validity:
+   ```powershell
+   pwsh .\ovpn-mgmt.ps1 server config --show
+   ```
+4. Check OpenVPN logs:
+   ```powershell
+   pwsh .\ovpn-mgmt.ps1 server logs 100
+   ```
 
+### Logs and Diagnostics
+
+**Management Suite Logs**:
 ```powershell
-# Create scheduled task for daily backups
-$action = New-ScheduledTaskAction `
-    -Execute 'pwsh.exe' `
-    -Argument '-File "C:\path\to\ovpn-mgmt.ps1" backup create'
+# View today's logs
+Get-Content "C:\ProgramData\OpenVPN-MGMT\logs\ovpn-mgmt-$(Get-Date -f 'yyyy-MM-dd').log"
 
-$trigger = New-ScheduledTaskTrigger -Daily -At 2am
-
-Register-ScheduledTask `
-    -TaskName "OpenVPN-Daily-Backup" `
-    -Action $action `
-    -Trigger $trigger `
-    -User "SYSTEM" `
-    -RunLevel Highest
+# Follow logs in real-time (PowerShell 7+)
+Get-Content -Path "...\ovpn-mgmt-2024-01-15.log" -Wait
 ```
 
-## Performance Tuning
-
-### Recommended Settings for Different Scales
-
-#### Small Deployment (1-10 clients)
+**OpenVPN Service Logs**:
 ```powershell
---max-clients 20
---log-level 3
-# Default buffer sizes are sufficient
+# View via management suite
+pwsh .\ovpn-mgmt.ps1 server logs 200
+
+# View log file directly
+Get-Content "C:\Program Files\OpenVPN\log\openvpn.log"
+
+# View status file
+Get-Content "C:\Program Files\OpenVPN\log\openvpn-status.log"
 ```
 
-#### Medium Deployment (10-50 clients)
+**Windows Event Logs**:
 ```powershell
---max-clients 75
---log-level 2
-# Increase server resources (CPU/RAM)
+# View OpenVPN service events
+Get-EventLog -LogName System -Source OpenVPNService -Newest 20
+
+# View service start/stop events
+Get-EventLog -LogName System | Where-Object {
+    $_.Message -like "*OpenVPN*"
+} | Select-Object TimeGenerated, Message
 ```
 
-#### Large Deployment (50-100 clients)
+**System Status Check**:
 ```powershell
---max-clients 150
---log-level 1
-# Consider clustering or load balancing
-# Monitor server performance
+pwsh .\ovpn-mgmt.ps1 status
 ```
-
-## Testing
-
-### Run Unit Tests
-```powershell
-# Install Pester if not already installed
-Install-Module -Name Pester -Force -Scope CurrentUser
-
-# Run all tests
-Invoke-Pester -Path .\tests\ -Output Detailed
-
-# Run specific module tests
-Invoke-Pester -Path .\modules\ClientManagement\ClientManagement.Tests.ps1
-```
-
-### Integration Testing
-```powershell
-# Run full integration test suite
-Invoke-Pester -Path .\tests\Integration.Tests.ps1 -Output Detailed
-```
-
-## Contributing
-
-Contributions are welcome! Please follow these guidelines:
-
-1. Fork the repository
-2. Create a feature branch
-3. Write tests for new functionality
-4. Ensure all tests pass
-5. Submit a pull request
-
-## License
-
-MIT License - See LICENSE file for details
-
-## Support
-
-- **Documentation:** `.\ovpn-mgmt.ps1 help`
-- **Issues:** GitHub Issues
-- **Security Issues:** Report privately to security@example.com
-
-## Changelog
-
-### Version 1.0.0 (2025-01-09)
-- Initial release
-- Complete installation automation
-- Integrated Certificate Authority
-- Client certificate management
-- Windows Service integration
-- Backup and restore functionality
-- SQLite database backend
-- Comprehensive audit logging
-
-## Acknowledgments
-
-- OpenVPN Community Edition
-- PowerShell Team
-- PSSQLite Module Contributors
 
 ---
 
-**Made with ❤️ for Windows Server administrators**
+## Development
+
+### Architecture Overview
+
+```
+Command-Line Input
+       ↓
+ovpn-mgmt.ps1 (Dispatcher)
+       ↓
+Module Selection (9 modules)
+       ↓
+Module Functions
+       ↓
+External Systems
+ ├─ OpenVPN Service
+ ├─ OpenSSL Binary
+ ├─ SQLite Database
+ ├─ Windows Firewall
+ └─ File System
+       ↓
+Output (Console + Logs)
+```
+
+### Module Dependency Graph
+
+```
+Installer → CA → Database
+   ↓         ↓      ↓
+   └─────────┴──────┘
+         ↓
+  ServerConfig
+         ↓
+     Client
+         ↓
+   Logging/Utils
+         ↓
+     Backup
+```
+
+### Design Principles
+
+1. **Modular Architecture**: Each responsibility in separate module
+2. **Error Handling**: Try-catch with informative messages
+3. **Logging**: All operations logged for audit trail
+4. **Idempotency**: Commands safe to run multiple times
+5. **Validation**: Input checking before operations
+6. **Rollback Safety**: Backups before destructive operations
+7. **User Feedback**: Color-coded console output + file logging
+8. **Documentation**: Inline comments and help strings
+
+### Extension Points
+
+To add new functionality:
+
+1. **New Server Configuration Option**:
+   - Add parameter to `Get-InteractiveServerConfig`
+   - Add to `New-ServerConfig` template
+   - Update `server_config` table schema
+
+2. **New Client Operation**:
+   - Add function to `Client.psm1`
+   - Register command in `Invoke-ClientCommand`
+   - Update help text
+
+3. **New Validation**:
+   - Add function to `Logging.psm1`
+   - Call during configuration
+
+4. **New Utility Function**:
+   - Add to `Utils.psm1`
+   - Export via `Export-ModuleMember`
+   - Document in module header
+
+### Performance Considerations
+
+- **Certificate Generation**: 5-10 minutes for full CA + server setup
+- **DH Parameters**: Time-intensive (5-10 min, depends on system)
+- **Database Operations**: Lightweight SQLite queries (<100ms typical)
+- **Bulk Client Creation**: ~30 seconds per certificate
+- **Backup Operations**: <1 minute for typical configurations
+
+### Testing Checklist
+
+Before production deployment:
+
+- [ ] Test installation on clean Windows Server 2016+
+- [ ] Verify PowerShell 7.4+ requirement enforced
+- [ ] Test server start/stop lifecycle
+- [ ] Create and export test client
+- [ ] Verify client can connect
+- [ ] Test backup/restore cycle
+- [ ] Test revoke/delete client operations
+- [ ] Verify firewall rules created
+- [ ] Test uninstall with -KeepData
+- [ ] Test complete uninstall with -Force
+- [ ] Verify all logs created correctly
+- [ ] Test Windows Event Viewer integration
+
+---
+
+## Support & Contributing
+
+For issues, feature requests, or contributions, please refer to the project repository documentation.
+
+### Common Support Resources
+
+- **OpenVPN Documentation**: https://openvpn.net/community-resources/
+- **PowerShell Documentation**: https://docs.microsoft.com/powershell/
+- **SQLite Documentation**: https://www.sqlite.org/docs.html
+- **Windows Server Networking**: https://docs.microsoft.com/windows-server/
+
+---
+
+## License & Legal
+
+This project is provided as-is for managing OpenVPN on Windows Server systems. Ensure compliance with OpenVPN licensing and your organization's security policies.
+
+**Important**: This tool requires administrator access and creates encrypted keys. Follow security best practices:
+- Protect CA passphrase files
+- Regular backup of PKI directory
+- Limit access to OpenVPN-MGMT directory
+- Enable audit logging
+- Use strong certificates (4096-bit RSA)
+
+---
+
+**Last Updated**: October 2025  
+**Platform Support**: Windows Server 2016 and later  
+**PowerShell Version**: 7.4 or higher required
