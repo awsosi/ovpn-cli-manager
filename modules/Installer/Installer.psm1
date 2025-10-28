@@ -420,29 +420,54 @@ function New-CAManual {
         throw "Failed to generate CA private key: $errorOutput"
     }
     
-    # Generate CA certificate (password passed via stdin)
-    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $processInfo.FileName = $openssl
-    $processInfo.Arguments = "req -new -x509 -days $KeyLifetime -key `"$caKey`" -passin stdin -out `"$caCert`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA`""
-    $processInfo.RedirectStandardInput = $true
-    $processInfo.RedirectStandardOutput = $true
-    $processInfo.RedirectStandardError = $true
-    $processInfo.UseShellExecute = $false
-    $processInfo.CreateNoWindow = $true
+    # Create complete OpenSSL config for CA certificate with proper extensions
+    $caExtConfigPath = Join-Path $env:TEMP "ca_ext_$([Guid]::NewGuid().ToString()).cnf"
+    $caExtConfig = @"
+[ req ]
+distinguished_name = req_distinguished_name
+x509_extensions = v3_ca
+
+[ req_distinguished_name ]
+
+[ v3_ca ]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign, digitalSignature
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
+"@
+    $caExtConfig | Out-File -FilePath $caExtConfigPath -Encoding ASCII
     
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $processInfo
-    $process.Start() | Out-Null
-    
-    # Write password to stdin (in memory only)
-    $process.StandardInput.WriteLine($password)
-    $process.StandardInput.Close()
-    
-    $process.WaitForExit()
-    
-    if ($process.ExitCode -ne 0) {
-        $errorOutput = $process.StandardError.ReadToEnd()
-        throw "Failed to generate CA certificate: $errorOutput"
+    try {
+        # Generate CA certificate (password passed via stdin) with proper CA extensions
+        $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $openssl
+        $processInfo.Arguments = "req -new -x509 -days $KeyLifetime -key `"$caKey`" -passin stdin -out `"$caCert`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-MGMT/OU=CA/CN=OpenVPN-CA`" -config `"$caExtConfigPath`""
+        $processInfo.RedirectStandardInput = $true
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        
+        # Write password to stdin (in memory only)
+        $process.StandardInput.WriteLine($password)
+        $process.StandardInput.Close()
+        
+        $process.WaitForExit()
+        
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $process.StandardError.ReadToEnd()
+            throw "Failed to generate CA certificate: $errorOutput"
+        }
+    }
+    finally {
+        # Clean up temp extensions file
+        if (Test-Path $caExtConfigPath) {
+            Remove-Item $caExtConfigPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -488,29 +513,51 @@ function New-ServerCertManual {
         throw "Failed to generate server CSR"
     }
     
-    # Sign server certificate (password passed via stdin)
-    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $processInfo.FileName = $openssl
-    $processInfo.Arguments = "x509 -req -days $KeyLifetime -in `"$(Join-Path $serverDir 'server.csr')`" -CA `"$(Join-Path $caDir 'ca.crt')`" -CAkey `"$(Join-Path $caDir 'ca.key')`" -CAcreateserial -out `"$(Join-Path $serverDir 'server.crt')`" -passin stdin"
-    $processInfo.RedirectStandardInput = $true
-    $processInfo.RedirectStandardOutput = $true
-    $processInfo.RedirectStandardError = $true
-    $processInfo.UseShellExecute = $false
-    $processInfo.CreateNoWindow = $true
+    # Create OpenSSL extensions config for server certificate
+    $extConfigPath = Join-Path $env:TEMP "server_ext_$([Guid]::NewGuid().ToString()).cnf"
+    $extConfig = @"
+[ server_cert ]
+basicConstraints = CA:FALSE
+nsCertType = server
+nsComment = "OpenVPN Server Certificate"
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer:always
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+"@
+    $extConfig | Out-File -FilePath $extConfigPath -Encoding ASCII
     
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $processInfo
-    $process.Start() | Out-Null
-    
-    # Write password to stdin (in memory only)
-    $process.StandardInput.WriteLine($password)
-    $process.StandardInput.Close()
-    
-    $process.WaitForExit()
-    
-    if ($process.ExitCode -ne 0) {
-        $errorOutput = $process.StandardError.ReadToEnd()
-        throw "Failed to sign server certificate: $errorOutput"
+    try {
+        # Sign server certificate (password passed via stdin) with proper extensions
+        $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $openssl
+        $processInfo.Arguments = "x509 -req -days $KeyLifetime -in `"$(Join-Path $serverDir 'server.csr')`" -CA `"$(Join-Path $caDir 'ca.crt')`" -CAkey `"$(Join-Path $caDir 'ca.key')`" -CAcreateserial -out `"$(Join-Path $serverDir 'server.crt')`" -passin stdin -extensions server_cert -extfile `"$extConfigPath`""
+        $processInfo.RedirectStandardInput = $true
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        
+        # Write password to stdin (in memory only)
+        $process.StandardInput.WriteLine($password)
+        $process.StandardInput.Close()
+        
+        $process.WaitForExit()
+        
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $process.StandardError.ReadToEnd()
+            throw "Failed to sign server certificate: $errorOutput"
+        }
+    }
+    finally {
+        # Clean up temp extensions file
+        if (Test-Path $extConfigPath) {
+            Remove-Item $extConfigPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

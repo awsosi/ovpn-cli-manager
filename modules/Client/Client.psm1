@@ -202,29 +202,51 @@ function New-ClientCertificate {
         throw "Failed to decrypt CA password. Error: $($_.Exception.Message)"
     }
     
-    # Sign certificate using stdin for password (no temp file)
-    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $processInfo.FileName = $Global:OPENSSL_PATH
-    $processInfo.Arguments = "x509 -req -in `"$clientCsr`" -CA `"$caCert`" -CAkey `"$caKey`" -CAcreateserial -out `"$clientCert`" -days $validityDays -passin stdin"
-    $processInfo.RedirectStandardInput = $true
-    $processInfo.RedirectStandardOutput = $true
-    $processInfo.RedirectStandardError = $true
-    $processInfo.UseShellExecute = $false
-    $processInfo.CreateNoWindow = $true
+    # Create OpenSSL extensions config for client certificates
+    $extConfigPath = Join-Path $env:TEMP "client_ext_$([Guid]::NewGuid().ToString()).cnf"
+    $extConfig = @"
+[ client_cert ]
+basicConstraints = CA:FALSE
+nsCertType = client, email
+nsComment = "OpenVPN Client Certificate"
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer:always
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = clientAuth, emailProtection
+"@
+    $extConfig | Out-File -FilePath $extConfigPath -Encoding ASCII
     
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $processInfo
-    $process.Start() | Out-Null
-    
-    # Write password to stdin (in memory only)
-    $process.StandardInput.WriteLine($password)
-    $process.StandardInput.Close()
-    
-    $process.WaitForExit()
-    
-    if ($process.ExitCode -ne 0) {
-        $errorOutput = $process.StandardError.ReadToEnd()
-        throw "Failed to sign certificate: $errorOutput"
+    try {
+        # Sign certificate using stdin for password with proper extensions
+        $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $Global:OPENSSL_PATH
+        $processInfo.Arguments = "x509 -req -in `"$clientCsr`" -CA `"$caCert`" -CAkey `"$caKey`" -CAcreateserial -out `"$clientCert`" -days $validityDays -passin stdin -extensions client_cert -extfile `"$extConfigPath`""
+        $processInfo.RedirectStandardInput = $true
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        
+        # Write password to stdin (in memory only)
+        $process.StandardInput.WriteLine($password)
+        $process.StandardInput.Close()
+        
+        $process.WaitForExit()
+        
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $process.StandardError.ReadToEnd()
+            throw "Failed to sign certificate: $errorOutput"
+        }
+    }
+    finally {
+        # Clean up temp extensions file
+        if (Test-Path $extConfigPath) {
+            Remove-Item $extConfigPath -Force -ErrorAction SilentlyContinue
+        }
     }
 
     # Get serial number
