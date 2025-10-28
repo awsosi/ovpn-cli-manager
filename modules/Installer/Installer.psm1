@@ -53,11 +53,7 @@ function Invoke-Installation {
         Write-Host "`n[8/10] Generating server configuration..." -ForegroundColor Cyan
         New-DefaultServerConfig
         
-        # Step 9: Configure firewall
-        Write-Host "`n[9/10] Configuring Windows Firewall..." -ForegroundColor Cyan
-        Set-FirewallRules
-        
-        # Step 10: Initial backup
+        # Step 9: Initial backup
         Write-Host "`n[10/10] Creating initial backup..." -ForegroundColor Cyan
         Invoke-Backup -Description "Initial installation backup"
         
@@ -754,25 +750,6 @@ function New-TLSAuthKey {
 
 function New-DefaultServerConfig {
     Write-Host "  [SKIP] Server config will be created when you run 'server config'" -ForegroundColor Yellow
-}
-
-function Set-FirewallRules {
-    $ruleName = "OpenVPN Server (UDP 1194)"
-    
-    $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-    
-    if ($existingRule) {
-        Write-Host "  [OK] Firewall rule already exists" -ForegroundColor Green
-        return
-    }
-    
-    try {
-        $null = New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol UDP -LocalPort 1194 -Action Allow -Profile Any -ErrorAction Stop
-        Write-Host "  [OK] Firewall rule created (UDP 1194)" -ForegroundColor Green
-    }
-    catch {
-        Write-Warning "Failed to create firewall rule: $_"
-    }
 }
 
 Export-ModuleMember -Function Invoke-Installation, Invoke-Update
