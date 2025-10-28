@@ -321,8 +321,6 @@ cipher AES-256-GCM
 auth SHA256
 tls-cipher TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384
 
-# Compression
-comp-lzo
 
 # Logging
 verb $($Config.LogLevel)
