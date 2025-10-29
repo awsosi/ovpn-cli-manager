@@ -143,15 +143,18 @@ keyUsage               = digitalSignature
             # Remove all existing rules
             $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
             
-            # Add SYSTEM full control
+            # Use SIDs for international compatibility
+            # S-1-5-18 = SYSTEM
+            $systemSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
             $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-                "SYSTEM", "FullControl", "Allow"
+                $systemSid, "FullControl", "Allow"
             )
             $acl.AddAccessRule($systemRule)
             
-            # Add Administrators full control
+            # S-1-5-32-544 = Administrators (BUILTIN\Administrators)
+            $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
             $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-                "Administrators", "FullControl", "Allow"
+                $adminSid, "FullControl", "Allow"
             )
             $acl.AddAccessRule($adminRule)
             
@@ -586,23 +589,33 @@ function New-MachineCAPassphrase {
         
         # Set restrictive permissions on the machine passphrase file
         Write-Host "Setting restrictive permissions..." -ForegroundColor Cyan
-        $acl = Get-Acl $machinePassFile
-        $acl.SetAccessRuleProtection($true, $false)
-        $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
-        
-        # Add SYSTEM full control
-        $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-            "SYSTEM", "FullControl", "Allow"
-        )
-        $acl.AddAccessRule($systemRule)
-        
-        # Add Administrators full control
-        $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-            "Administrators", "FullControl", "Allow"
-        )
-        $acl.AddAccessRule($adminRule)
-        
-        Set-Acl -Path $machinePassFile -AclObject $acl
+        try {
+            $acl = Get-Acl $machinePassFile
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+            
+            # Use SIDs instead of names for international compatibility
+            # S-1-5-18 = SYSTEM
+            $systemSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+            $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $systemSid, "FullControl", "Allow"
+            )
+            $acl.AddAccessRule($systemRule)
+            
+            # S-1-5-32-544 = Administrators (BUILTIN\Administrators)
+            $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+            $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $adminSid, "FullControl", "Allow"
+            )
+            $acl.AddAccessRule($adminRule)
+            
+            Set-Acl -Path $machinePassFile -AclObject $acl
+            Write-Host "  [OK] Permissions set (SYSTEM + Administrators only)" -ForegroundColor Green
+        }
+        catch {
+            Write-Warning "Could not set restrictive permissions: $_"
+            Write-Host "  File created but permissions may need manual adjustment" -ForegroundColor Yellow
+        }
         
         Write-Host "`n[SUCCESS] Machine-level CA passphrase created!" -ForegroundColor Green
         Write-Host "`nFile Locations:" -ForegroundColor Cyan
