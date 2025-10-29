@@ -47,6 +47,7 @@ certificate      = `$dir/ca.crt
 private_key      = `$dir/ca.key
 default_md       = sha256
 default_days     = 365
+default_crl_days = 30
 policy           = policy_anything
 
 [ policy_anything ]
