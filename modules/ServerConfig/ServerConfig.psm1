@@ -726,7 +726,7 @@ function Install-CRLScheduledTask {
         
         # Register the scheduled task
         Write-Host "  Creating scheduled task: $taskName" -ForegroundColor Gray
-        $task = Register-ScheduledTask `
+        Register-ScheduledTask `
             -TaskName $taskName `
             -Description $taskDescription `
             -Action $action `

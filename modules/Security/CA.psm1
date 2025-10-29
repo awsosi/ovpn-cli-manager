@@ -424,7 +424,7 @@ function New-CRL {
                             "-revoke", $clientCert
                             "-passin", "file:$passFile"
                         )
-                        $result = Invoke-OpenSSL -Arguments $revokeArgs 2>&1
+                        Invoke-OpenSSL -Arguments $revokeArgs 2>&1
                         # Ignore "already revoked" errors
                     }
                     catch {
