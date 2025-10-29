@@ -330,6 +330,12 @@ function Update-CRL {
         New-Item -Path $crlPath -ItemType Directory -Force | Out-Null
     }
     
+    # Ensure openssl.cnf exists
+    if (-not (Test-Path $configPath)) {
+        Write-Log "OpenSSL configuration missing, regenerating..." -Level Warning
+        Restore-OpenSSLConfig
+    }
+    
     $caPass = Get-CAPassphrase
     $passFile = Join-Path $env:TEMP "ca.tmp"
     $caPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
@@ -393,6 +399,15 @@ function New-CRL {
     
     try {
         Import-Module PSSQLite -ErrorAction Stop
+        
+        # Ensure openssl.cnf exists
+        $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+        $configPath = Join-Path $caPath "openssl.cnf"
+        
+        if (-not (Test-Path $configPath)) {
+            Write-Host "OpenSSL configuration missing, regenerating..." -ForegroundColor Yellow
+            Restore-OpenSSLConfig
+        }
         
         # Get all revoked clients
         $revokedClients = Invoke-SqliteQuery -DataSource $Global:OVPN_CONFIG.DatabasePath `
@@ -510,6 +525,107 @@ function Get-CAPassphrase {
     return $plainPass
 }
 
+function Restore-OpenSSLConfig {
+    <#
+    .SYNOPSIS
+    Regenerates openssl.cnf configuration file if missing
+    
+    .DESCRIPTION
+    Recreates the OpenSSL configuration file needed for CA operations.
+    This is useful when the config file is accidentally deleted.
+    #>
+    [CmdletBinding()]
+    param()
+
+    Write-Log "Restoring OpenSSL configuration..." -Level Info
+    
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $hostname = Get-ServerHostname
+    
+    # Ensure CA directory exists
+    if (-not (Test-Path $caPath)) {
+        New-Item -Path $caPath -ItemType Directory -Force | Out-Null
+    }
+    
+    # Generate CA configuration
+    $caConfig = @"
+[ ca ]
+default_ca = CA_default
+
+[ CA_default ]
+dir              = $($caPath -replace '\\','\\')
+database         = `$dir/index.txt
+serial           = `$dir/serial
+new_certs_dir    = `$dir/issued
+certificate      = `$dir/ca.crt
+private_key      = `$dir/ca.key
+default_md       = sha256
+default_days     = 365
+policy           = policy_anything
+
+[ policy_anything ]
+countryName            = optional
+stateOrProvinceName    = optional
+localityName           = optional
+organizationName       = optional
+organizationalUnitName = optional
+commonName             = supplied
+emailAddress           = optional
+
+[ req ]
+default_bits       = 4096
+default_keyfile    = ca.key
+default_md         = sha256
+distinguished_name = req_distinguished_name
+x509_extensions    = v3_ca
+string_mask        = utf8only
+
+[ req_distinguished_name ]
+countryName                     = Country Name (2 letter code)
+countryName_default             = US
+stateOrProvinceName             = State or Province Name
+stateOrProvinceName_default     = State
+localityName                    = Locality Name
+localityName_default            = City
+organizationName                = Organization Name
+organizationName_default        = OpenVPN-CA
+organizationalUnitName          = Organizational Unit Name
+organizationalUnitName_default  = VPN-Services
+commonName                      = Common Name
+commonName_default              = OpenVPN-CA-$hostname
+emailAddress                    = Email Address
+
+[ v3_ca ]
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints       = critical, CA:true
+keyUsage               = critical, digitalSignature, cRLSign, keyCertSign
+
+[ server ]
+basicConstraints       = CA:FALSE
+nsCertType             = server
+nsComment              = "OpenVPN Server Certificate"
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer:always
+extendedKeyUsage       = serverAuth
+keyUsage               = digitalSignature, keyEncipherment
+
+[ client ]
+basicConstraints       = CA:FALSE
+nsCertType             = client
+nsComment              = "OpenVPN Client Certificate"
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer:always
+extendedKeyUsage       = clientAuth
+keyUsage               = digitalSignature
+"@
+
+    $configPath = Join-Path $caPath "openssl.cnf"
+    $caConfig | Out-File -FilePath $configPath -Encoding utf8
+    
+    Write-Log "OpenSSL configuration restored: $configPath" -Level Success
+}
+
 function Invoke-OpenSSL {
     [CmdletBinding()]
     param(
@@ -556,5 +672,4 @@ function Get-CertificateInfo {
     return [PSCustomObject]$info
 }
 
-Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Invoke-OpenSSL, Get-CertificateInfo
-
+Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Restore-OpenSSLConfig, Invoke-OpenSSL, Get-CertificateInfo
