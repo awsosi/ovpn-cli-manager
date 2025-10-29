@@ -13,7 +13,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('install', 'uninstall', 'update', 'backup', 'server', 'client', 'status', 'help', 'gen-crl')]
+    [ValidateSet('install', 'uninstall', 'update', 'backup', 'server', 'client', 'ca', 'status', 'help', 'gen-crl')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1)]
@@ -284,6 +284,29 @@ try {
             }
             
             New-CRL
+        }
+        
+        'ca' {
+            if (-not $SubCommand) {
+                Write-Error "CA subcommand required. Use: create-machine-passphrase"
+                exit 1
+            }
+            
+            if (-not (Get-Command -Name New-MachineCAPassphrase -ErrorAction SilentlyContinue)) {
+                Write-Error "CA module not loaded. Please check modules directory."
+                exit 1
+            }
+            
+            switch ($SubCommand.ToLower()) {
+                'create-machine-passphrase' {
+                    New-MachineCAPassphrase
+                }
+                default {
+                    Write-Error "Unknown CA subcommand: $SubCommand"
+                    Write-Host "Available subcommands: create-machine-passphrase" -ForegroundColor Yellow
+                    exit 1
+                }
+            }
         }
         
         'status' {

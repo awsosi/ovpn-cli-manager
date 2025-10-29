@@ -675,6 +675,52 @@ function Install-CRLScheduledTask {
             throw "This command requires Administrator privileges"
         }
         
+        # Ensure PSSQLite is available system-wide for SYSTEM account
+        Write-Host "`nChecking PSSQLite availability for SYSTEM account..." -ForegroundColor Cyan
+        $allUsersPath = "$env:ProgramFiles\PowerShell\Modules"
+        $pssqlitePath = Join-Path $allUsersPath "PSSQLite"
+        
+        if (-not (Test-Path $pssqlitePath)) {
+            Write-Host "  PSSQLite not found in system-wide location" -ForegroundColor Yellow
+            Write-Host "  Installing PSSQLite for all users (required for SYSTEM account)..." -ForegroundColor Cyan
+            try {
+                Install-Module -Name PSSQLite -Force -Scope AllUsers -AllowClobber -ErrorAction Stop
+                Write-Host "  [OK] PSSQLite installed system-wide" -ForegroundColor Green
+            }
+            catch {
+                Write-Host "  [ERROR] Failed to install PSSQLite system-wide: $_" -ForegroundColor Red
+                Write-Host "  The scheduled task may fail without system-wide PSSQLite" -ForegroundColor Yellow
+                Write-Host "  Please run: Install-Module PSSQLite -Scope AllUsers -Force" -ForegroundColor Yellow
+            }
+        }
+        else {
+            Write-Host "  [OK] PSSQLite is available system-wide" -ForegroundColor Green
+        }
+        
+        # Ensure machine-level CA passphrase exists
+        Write-Host "`nChecking CA passphrase for SYSTEM account..." -ForegroundColor Cyan
+        $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+        $machinePassFile = Join-Path $caPath "ca.pass.machine"
+        
+        if (-not (Test-Path $machinePassFile)) {
+            Write-Host "  Machine-level CA passphrase not found" -ForegroundColor Yellow
+            Write-Host "  Creating machine-level CA passphrase..." -ForegroundColor Cyan
+            try {
+                if (-not (Get-Command -Name New-MachineCAPassphrase -ErrorAction SilentlyContinue)) {
+                    throw "CA module function New-MachineCAPassphrase not available"
+                }
+                New-MachineCAPassphrase
+            }
+            catch {
+                Write-Host "  [ERROR] Failed to create machine-level passphrase: $_" -ForegroundColor Red
+                Write-Host "  Please run: pwsh .\ovpn-mgmt.ps1 ca create-machine-passphrase" -ForegroundColor Yellow
+                throw "Machine-level CA passphrase is required for scheduled tasks"
+            }
+        }
+        else {
+            Write-Host "  [OK] Machine-level CA passphrase exists" -ForegroundColor Green
+        }
+        
         # Task configuration
         $taskName = "OpenVPN-CRL-Update"
         $taskDescription = "Regenerates OpenVPN Certificate Revocation List (CRL) daily"
@@ -709,12 +755,96 @@ function Install-CRLScheduledTask {
         }
         
         # PowerShell executable path (use pwsh for PowerShell 7+)
-        $pwshPath = (Get-Command pwsh).Source
+        # Try multiple methods to find pwsh.exe
+        $pwshPath = $null
+        $pwshLocations = @(
+            "C:\Program Files\PowerShell\7\pwsh.exe",
+            "C:\Program Files\PowerShell\7-preview\pwsh.exe",
+            "$env:ProgramFiles\PowerShell\7\pwsh.exe"
+        )
         
-        # Task action: Run the gen-crl command
+        # First try Get-Command
+        try {
+            $pwshCmd = Get-Command pwsh -ErrorAction Stop
+            $pwshPath = $pwshCmd.Source
+        }
+        catch {
+            # Fall back to searching known locations
+            foreach ($location in $pwshLocations) {
+                if (Test-Path $location) {
+                    $pwshPath = $location
+                    break
+                }
+            }
+        }
+        
+        if (-not $pwshPath -or -not (Test-Path $pwshPath)) {
+            throw "Could not find pwsh.exe. Please ensure PowerShell 7+ is installed."
+        }
+        
+        Write-Host "  Using PowerShell: $pwshPath" -ForegroundColor Gray
+        
+        # Create wrapper script that handles logging
+        $wrapperScript = Join-Path $Global:OVPN_CONFIG.BasePath "scripts\crl-update-wrapper.ps1"
+        $wrapperDir = Split-Path -Parent $wrapperScript
+        if (-not (Test-Path $wrapperDir)) {
+            New-Item -Path $wrapperDir -ItemType Directory -Force | Out-Null
+        }
+        
+        $taskLogDir = Join-Path $Global:OVPN_CONFIG.LogPath "scheduled-tasks"
+        if (-not (Test-Path $taskLogDir)) {
+            New-Item -Path $taskLogDir -ItemType Directory -Force | Out-Null
+        }
+        $taskLogFile = Join-Path $taskLogDir "crl-update.log"
+        
+        # Create wrapper script content
+        $wrapperContent = @"
+# CRL Update Wrapper Script
+# This script is called by the scheduled task
+`$ErrorActionPreference = 'Stop'
+`$logFile = "$($taskLogFile -replace '\\', '\\')"
+
+try {
+    # Ensure log directory exists
+    `$logDir = Split-Path -Parent `$logFile
+    if (-not (Test-Path `$logDir)) {
+        New-Item -Path `$logDir -ItemType Directory -Force | Out-Null
+    }
+    
+    # Log start
+    "========================================" | Out-File -FilePath `$logFile -Append
+    "CRL Update Started: `$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Out-File -FilePath `$logFile -Append
+    "Running as: `$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Out-File -FilePath `$logFile -Append
+    "Working Directory: `$(Get-Location)" | Out-File -FilePath `$logFile -Append
+    
+    # Run the main script
+    `$mainScript = "$($mainScript -replace '\\', '\\')"
+    "Executing: `$mainScript gen-crl" | Out-File -FilePath `$logFile -Append
+    
+    & `$mainScript gen-crl *>&1 | Out-File -FilePath `$logFile -Append
+    
+    if (`$LASTEXITCODE -eq 0 -or `$null -eq `$LASTEXITCODE) {
+        "CRL Update Completed Successfully: `$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Out-File -FilePath `$logFile -Append
+        exit 0
+    } else {
+        "CRL Update Failed with exit code: `$LASTEXITCODE" | Out-File -FilePath `$logFile -Append
+        exit `$LASTEXITCODE
+    }
+}
+catch {
+    "ERROR: `$(`$_.Exception.Message)" | Out-File -FilePath `$logFile -Append
+    "Stack Trace: `$(`$_.ScriptStackTrace)" | Out-File -FilePath `$logFile -Append
+    exit 1
+}
+"@
+        
+        $wrapperContent | Out-File -FilePath $wrapperScript -Encoding utf8 -Force
+        Write-Host "  Created wrapper script: $wrapperScript" -ForegroundColor Gray
+        
+        # Task action: Run the wrapper script
         $action = New-ScheduledTaskAction `
             -Execute $pwshPath `
-            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$mainScript`" gen-crl" `
+            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$wrapperScript`"" `
             -WorkingDirectory (Split-Path -Parent $mainScript)
         
         # Task trigger: Daily at 3:00 AM
@@ -756,12 +886,15 @@ function Install-CRLScheduledTask {
         Write-Host "  Name:        $taskName" -ForegroundColor Gray
         Write-Host "  Schedule:    Daily at 3:00 AM" -ForegroundColor Gray
         Write-Host "  Run As:      SYSTEM" -ForegroundColor Gray
-        Write-Host "  Command:     pwsh $mainScript gen-crl" -ForegroundColor Gray
+        Write-Host "  Wrapper:     $wrapperScript" -ForegroundColor Gray
+        Write-Host "  Log File:    $taskLogFile" -ForegroundColor Gray
         Write-Host "`nManagement Commands:" -ForegroundColor Cyan
         Write-Host "  View Task:   Get-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
         Write-Host "  Run Now:     Start-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
+        Write-Host "  View Log:    Get-Content '$taskLogFile' -Tail 50" -ForegroundColor Gray
+        Write-Host "  Task Info:   Get-ScheduledTask -TaskName '$taskName' | Get-ScheduledTaskInfo" -ForegroundColor Gray
         Write-Host "  Remove:      Unregister-ScheduledTask -TaskName '$taskName'" -ForegroundColor Gray
-        Write-Host "`nNote: The task will also run at system startup if a scheduled run was missed." -ForegroundColor Yellow
+        Write-Host "`nNote: Check the log file after running to see detailed output." -ForegroundColor Yellow
     }
     catch {
         Write-Host "[ERROR] Failed to install scheduled task: $_" -ForegroundColor Red

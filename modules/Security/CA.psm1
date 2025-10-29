@@ -133,7 +133,35 @@ keyUsage               = digitalSignature
         $plainPass = New-RandomPassword -Length 32
         $passFile = Join-Path $caPath "ca.pass"
         $plainPass | Out-File -FilePath $passFile -Encoding utf8 -NoNewline
-        Write-Log "CA passphrase saved to: $passFile (KEEP SECURE!)" -Level Warning
+        
+        # Set restrictive permissions on passphrase file
+        # Allow only SYSTEM and Administrators to read
+        try {
+            $acl = Get-Acl $passFile
+            # Disable inheritance
+            $acl.SetAccessRuleProtection($true, $false)
+            # Remove all existing rules
+            $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+            
+            # Add SYSTEM full control
+            $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                "SYSTEM", "FullControl", "Allow"
+            )
+            $acl.AddAccessRule($systemRule)
+            
+            # Add Administrators full control
+            $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                "Administrators", "FullControl", "Allow"
+            )
+            $acl.AddAccessRule($adminRule)
+            
+            Set-Acl -Path $passFile -AclObject $acl
+            Write-Log "CA passphrase saved with restricted permissions: $passFile" -Level Warning
+        }
+        catch {
+            Write-Log "Warning: Could not set restrictive permissions on passphrase file: $_" -Level Warning
+            Write-Log "CA passphrase saved to: $passFile (KEEP SECURE!)" -Level Warning
+        }
     }
     
     # Save passphrase for OpenSSL
@@ -501,29 +529,173 @@ function New-CRL {
     }
 }
 
+
+
+function New-MachineCAPassphrase {
+    <#
+    .SYNOPSIS
+    Creates a machine-level DPAPI encrypted CA passphrase file
+    
+    .DESCRIPTION
+    This function reads the user-level CA passphrase and creates a machine-level
+    DPAPI encrypted version that can be decrypted by any account on the machine,
+    including SYSTEM. This is required for scheduled tasks running as SYSTEM.
+    
+    .EXAMPLE
+    New-MachineCAPassphrase
+    #>
+    [CmdletBinding()]
+    param()
+    
+    Write-Host "`n=== Creating Machine-Level CA Passphrase ===" -ForegroundColor Cyan
+    Write-Host "This enables scheduled tasks running as SYSTEM to access the CA passphrase`n" -ForegroundColor Yellow
+    
+    # Check if running as Administrator
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        throw "This command requires Administrator privileges"
+    }
+    
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $passFile = Join-Path $caPath "ca.pass"
+    $machinePassFile = Join-Path $caPath "ca.pass.machine"
+    
+    # Check if user-level passphrase exists
+    if (-not (Test-Path $passFile)) {
+        throw "User-level CA passphrase file not found at: $passFile"
+    }
+    
+    try {
+        # Get the passphrase (this will use the user-level file)
+        Write-Host "Reading user-level CA passphrase..." -ForegroundColor Cyan
+        $plainPass = Get-CAPassphrase
+        
+        # Encrypt using machine-level DPAPI
+        Write-Host "Encrypting with machine-level DPAPI..." -ForegroundColor Cyan
+        Add-Type -AssemblyName System.Security
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($plainPass)
+        $encryptedBytes = [System.Security.Cryptography.ProtectedData]::Protect(
+            $bytes,
+            $null,
+            [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+        $encryptedBase64 = [Convert]::ToBase64String($encryptedBytes)
+        
+        # Save the machine-level encrypted passphrase
+        $encryptedBase64 | Out-File -FilePath $machinePassFile -Encoding utf8 -NoNewline
+        
+        # Set restrictive permissions on the machine passphrase file
+        Write-Host "Setting restrictive permissions..." -ForegroundColor Cyan
+        $acl = Get-Acl $machinePassFile
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+        
+        # Add SYSTEM full control
+        $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            "SYSTEM", "FullControl", "Allow"
+        )
+        $acl.AddAccessRule($systemRule)
+        
+        # Add Administrators full control
+        $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            "Administrators", "FullControl", "Allow"
+        )
+        $acl.AddAccessRule($adminRule)
+        
+        Set-Acl -Path $machinePassFile -AclObject $acl
+        
+        Write-Host "`n[SUCCESS] Machine-level CA passphrase created!" -ForegroundColor Green
+        Write-Host "`nFile Locations:" -ForegroundColor Cyan
+        Write-Host "  User-level:    $passFile" -ForegroundColor Gray
+        Write-Host "  Machine-level: $machinePassFile" -ForegroundColor Gray
+        Write-Host "`nSecurity:" -ForegroundColor Cyan
+        Write-Host "  User-level:    Encrypted with user DPAPI (your account only)" -ForegroundColor Gray
+        Write-Host "  Machine-level: Encrypted with machine DPAPI (any account on this machine)" -ForegroundColor Gray
+        Write-Host "`nScheduled tasks running as SYSTEM can now access the CA passphrase" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "[ERROR] Failed to create machine-level passphrase: $_" -ForegroundColor Red
+        throw
+    }
+}
+
 function Get-CAPassphrase {
     [CmdletBinding()]
     param()
 
     $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
     $passFile = Join-Path $caPath "ca.pass"
+    $machinePassFile = Join-Path $caPath "ca.pass.machine"
     
-    if (Test-Path $passFile) {
-        # Read the DPAPI-encrypted password
-        $encryptedPassword = (Get-Content $passFile -Raw).Trim()
-        
-        # Decrypt it using ConvertTo-SecureString
-        $securePassword = $encryptedPassword | ConvertTo-SecureString
-        
-        # Convert to plain text for OpenSSL
-        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-        )
-        
-        return $plainPass
+    # Determine if running as SYSTEM
+    $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $isSystem = $currentUser -match 'SYSTEM$'
+    
+    # If running as SYSTEM, try machine-level DPAPI file first
+    if ($isSystem -and (Test-Path $machinePassFile)) {
+        try {
+            Write-Verbose "Running as SYSTEM, using machine-level DPAPI file"
+            $encryptedBase64 = (Get-Content $machinePassFile -Raw).Trim()
+            
+            # Decrypt using machine-level DPAPI
+            Add-Type -AssemblyName System.Security
+            $encryptedBytes = [Convert]::FromBase64String($encryptedBase64)
+            $decryptedBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+                $encryptedBytes,
+                $null,
+                [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+            )
+            $plainPass = [System.Text.Encoding]::UTF8.GetString($decryptedBytes)
+            return $plainPass
+        }
+        catch {
+            Write-Warning "Failed to decrypt machine-level passphrase: $_"
+            # Fall through to try other methods
+        }
     }
     
-    # Prompt interactively
+    # Try user-level DPAPI file
+    if (Test-Path $passFile) {
+        try {
+            # Read the password file
+            $passwordContent = (Get-Content $passFile -Raw).Trim()
+            
+            # Check if it looks like DPAPI encrypted data (starts with specific pattern)
+            if ($passwordContent -match '^76492d1116743f0423413b16050a5345') {
+                # This is DPAPI encrypted - try to decrypt
+                try {
+                    $securePassword = $passwordContent | ConvertTo-SecureString -ErrorAction Stop
+                    $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+                        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+                    )
+                    return $plainPass
+                }
+                catch {
+                    # DPAPI decryption failed (likely running as different user/SYSTEM)
+                    if ($isSystem) {
+                        throw "Cannot decrypt user-level CA passphrase as SYSTEM. Run: pwsh .\ovpn-mgmt.ps1 ca create-machine-passphrase"
+                    } else {
+                        throw "Cannot decrypt CA passphrase - it was encrypted by a different user account."
+                    }
+                }
+            }
+            else {
+                # Assume it's plain text
+                return $passwordContent
+            }
+        }
+        catch {
+            Write-Error "Failed to read CA passphrase: $_"
+            throw
+        }
+    }
+    
+    # No passphrase file found
+    if ($isSystem) {
+        throw "CA passphrase file not found. Machine-level passphrase must be created first."
+    }
+    
+    # Prompt interactively if file doesn't exist and not running as SYSTEM
     $caPass = Read-Host -AsSecureString "Enter CA passphrase"
     $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
         [Runtime.InteropServices.Marshal]::SecureStringToBSTR($caPass)
@@ -677,4 +849,4 @@ function Get-CertificateInfo {
     return [PSCustomObject]$info
 }
 
-Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Restore-OpenSSLConfig, Invoke-OpenSSL, Get-CertificateInfo
+Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, New-MachineCAPassphrase, Get-CAPassphrase, Restore-OpenSSLConfig, Invoke-OpenSSL, Get-CertificateInfo
