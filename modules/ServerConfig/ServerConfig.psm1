@@ -684,11 +684,28 @@ function Install-CRLScheduledTask {
         if (-not $scriptPath) {
             $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
         }
-        # Go up one level to find ovpn-mgmt.ps1
-        $mainScript = Join-Path (Split-Path -Parent $scriptPath) "ovpn-mgmt.ps1"
         
-        if (-not (Test-Path $mainScript)) {
-            throw "Cannot find ovpn-mgmt.ps1 at: $mainScript"
+        # Try multiple strategies to find ovpn-mgmt.ps1
+        $possiblePaths = @(
+            # If module is in modules/ subdirectory (expected structure)
+            (Join-Path (Split-Path -Parent $scriptPath) "ovpn-mgmt.ps1"),
+            # If module is in the same directory as main script
+            (Join-Path $scriptPath "ovpn-mgmt.ps1"),
+            # If we're in a nested module directory like modules/ServerConfig/
+            (Join-Path (Split-Path -Parent (Split-Path -Parent $scriptPath)) "ovpn-mgmt.ps1")
+        )
+        
+        $mainScript = $null
+        foreach ($path in $possiblePaths) {
+            if (Test-Path $path) {
+                $mainScript = $path
+                break
+            }
+        }
+        
+        if (-not $mainScript) {
+            $searchedPaths = $possiblePaths -join "`n  "
+            throw "Cannot find ovpn-mgmt.ps1. Searched paths:`n  $searchedPaths"
         }
         
         # PowerShell executable path (use pwsh for PowerShell 7+)
