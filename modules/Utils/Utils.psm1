@@ -122,6 +122,99 @@ function Get-CertificateInfo {
     return [PSCustomObject]$info
 }
 
+function Get-OpenSSLModulesPath {
+    [CmdletBinding()]
+    param(
+        [string]$OpenSSLPath
+    )
+
+    try {
+        if (-not $OpenSSLPath -or -not (Test-Path $OpenSSLPath)) {
+            return $null
+        }
+
+        $version = & $OpenSSLPath version 2>$null
+        if ($version -notmatch '^OpenSSL\s+3\.') {
+            return $null
+        }
+
+        $info = & $OpenSSLPath version -a 2>$null
+        $moduleDir = $null
+        if ($info -match 'MODULESDIR:\s*"([^"]+)"') {
+            $moduleDir = $Matches[1]
+            if ($moduleDir -and (Test-Path $moduleDir)) {
+                return $moduleDir
+            }
+        }
+
+        if ($info -match 'OPENSSLDIR:\s*"([^"]+)"') {
+            $openSslDir = $Matches[1]
+            if ($openSslDir) {
+                $candidates = @(
+                    (Join-Path $openSslDir "lib\\ossl-modules"),
+                    (Join-Path $openSslDir "ossl-modules"),
+                    (Join-Path $openSslDir "providers")
+                )
+                foreach ($candidate in $candidates) {
+                    if (Test-Path $candidate) {
+                        return $candidate
+                    }
+                }
+            }
+        }
+
+        $binDir = Split-Path $OpenSSLPath -Parent
+        if (-not $binDir) {
+            return $null
+        }
+        $parentDir = Split-Path $binDir -Parent
+        $candidates = @()
+        $candidates += (Join-Path $binDir "providers")
+        if ($parentDir) {
+            $candidates += @(
+                (Join-Path $parentDir "providers"),
+                (Join-Path $parentDir "lib\\ossl-modules"),
+                (Join-Path $parentDir "lib64\\ossl-modules"),
+                (Join-Path $parentDir "ossl-modules")
+            )
+        }
+        foreach ($candidate in $candidates) {
+            if (Test-Path $candidate) {
+                return $candidate
+            }
+        }
+    }
+    catch {
+        return $null
+    }
+
+    return $null
+}
+
+function Test-OpenSSLProvidersAvailable {
+    [CmdletBinding()]
+    param(
+        [string]$OpenSSLPath
+    )
+
+    try {
+        if (-not $OpenSSLPath -or -not (Test-Path $OpenSSLPath)) {
+            return $false
+        }
+
+        $version = & $OpenSSLPath version 2>$null
+        if ($version -notmatch '^OpenSSL\s+3\.') {
+            return $true
+        }
+
+        $moduleDir = Get-OpenSSLModulesPath -OpenSSLPath $OpenSSLPath
+        return [bool]$moduleDir
+    }
+    catch {
+        return $false
+    }
+}
+
 function Test-IPAddress {
     [CmdletBinding()]
     param(
@@ -215,6 +308,8 @@ function Get-PublicIPAddress {
 Export-ModuleMember -Function @(
     'Show-SystemStatus',
     'Get-CertificateInfo',
+    'Get-OpenSSLModulesPath',
+    'Test-OpenSSLProvidersAvailable',
     'Test-IPAddress',
     'Test-SubnetMask',
     'Test-PortNumber',

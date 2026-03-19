@@ -209,6 +209,20 @@ function Test-SystemRequirements {
     Write-Host "  [OK] Running as Administrator" -ForegroundColor Green
 }
 
+function Get-TempDir {
+    $tempDir = $env:TEMP
+    if (-not $tempDir) {
+        $tempDir = $env:TMP
+    }
+    if (-not $tempDir) {
+        $tempDir = [System.IO.Path]::GetTempPath()
+    }
+    if (-not $tempDir) {
+        throw "TEMP directory is not available. Please set TEMP or TMP."
+    }
+    return $tempDir
+}
+
 function Install-Prerequisites {
     # Install required PowerShell modules
     foreach ($moduleName in $Global:OVPN_CONFIG.RequiredModules) {
@@ -223,21 +237,74 @@ function Install-Prerequisites {
     }
 }
 
-function Get-LatestOpenVPNVersion {
+function Get-OpenVPNCommunityInstallerUrl {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CommunityUrl
+    )
+
     try {
-        # OpenVPN releases page
-        $releasesUrl = "https://api.github.com/repos/OpenVPN/openvpn/releases/latest"
-        $response = Invoke-RestMethod -Uri $releasesUrl -ErrorAction Stop
-        
-        # Extract version from tag_name (e.g., "v2.6.15" -> "2.6.15")
-        $version = $response.tag_name -replace '^v', ''
-        
-        Write-Host "  Latest OpenVPN version: $version" -ForegroundColor Gray
-        return $version
+        $headers = @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OpenVPN-MGMT/1.0" }
+        $response = Invoke-WebRequest -Uri $CommunityUrl -UseBasicParsing -Headers $headers -ErrorAction Stop
+        $baseUri = $response.BaseResponse.ResponseUri
+
+        $link = $response.Links |
+            Where-Object { $_.href -match 'OpenVPN-[0-9._a-zA-Z-]+-amd64\.msi' } |
+            Select-Object -First 1
+
+        $url = $null
+        if ($link) {
+            $url = $link.href
+        }
+        else {
+            $match = [regex]::Match($response.Content, 'https?://[^"\s>]*OpenVPN-[0-9._a-zA-Z-]+-amd64\.msi')
+            if ($match.Success) {
+                $url = $match.Value
+            }
+        }
+
+        if (-not $url) {
+            return $null
+        }
+
+        if ($url -match '^https?://') {
+            return $url
+        }
+
+        return (New-Object System.Uri($baseUri, $url)).AbsoluteUri
     }
     catch {
-        Write-Warning "Could not check latest OpenVPN version, using default"
-        return "2.6.15"
+        return $null
+    }
+}
+
+function Get-LatestOpenVPNInstallerInfo {
+    [CmdletBinding()]
+    param()
+
+    $communityUrl = $Global:OVPN_CONFIG.OpenVPNUrl
+    $resolvedUrl = Get-OpenVPNCommunityInstallerUrl -CommunityUrl $communityUrl
+
+    $version = $null
+    $build = $null
+
+    if ($resolvedUrl) {
+        $fileName = Split-Path $resolvedUrl -Leaf
+        if ($fileName -match '^OpenVPN-([0-9.]+)-I(\d+)-amd64\.msi$') {
+            $version = $Matches[1]
+            $build = $Matches[2]
+        }
+        elseif ($fileName -match '^OpenVPN-([0-9.]+)-amd64\.msi$') {
+            $version = $Matches[1]
+        }
+    }
+
+    return [PSCustomObject]@{
+        Version      = $version
+        Build        = $build
+        InstallerUrl = $resolvedUrl
+        SourcePage   = $communityUrl
     }
 }
 
@@ -250,52 +317,129 @@ function Install-OpenSSL {
     # Try to locate any existing openssl.exe
     $opensslCmd = Get-Command openssl.exe -ErrorAction SilentlyContinue
     if ($opensslCmd -and -not $Force) {
-        Write-Host "  [OK] OpenSSL already available at $($opensslCmd.Source)" -ForegroundColor Green
-        $Global:OPENSSL_PATH = $opensslCmd.Source
-        return
+        $providersOk = if (Get-Command Test-OpenSSLProvidersAvailable -ErrorAction SilentlyContinue) {
+            Test-OpenSSLProvidersAvailable -OpenSSLPath $opensslCmd.Source
+        } else {
+            $true
+        }
+        if ($providersOk) {
+            Write-Host "  [OK] OpenSSL already available at $($opensslCmd.Source)" -ForegroundColor Green
+            $Global:OPENSSL_PATH = $opensslCmd.Source
+            $modulesPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+            } else { $null }
+            if ($modulesPath) { $env:OPENSSL_MODULES = $modulesPath }
+            return
+        }
+        Write-Host "  [WARN] OpenSSL at $($opensslCmd.Source) lacks provider modules, continuing search..." -ForegroundColor Yellow
+    }
+
+    $openvpnOpenSSL = "C:\Program Files\OpenVPN\bin\openssl.exe"
+    if (Test-Path $openvpnOpenSSL) {
+        $providersOk = if (Get-Command Test-OpenSSLProvidersAvailable -ErrorAction SilentlyContinue) {
+            Test-OpenSSLProvidersAvailable -OpenSSLPath $openvpnOpenSSL
+        } else {
+            $true
+        }
+        if ($providersOk) {
+            Write-Host "  [OK] OpenSSL found at $openvpnOpenSSL" -ForegroundColor Green
+            $Global:OPENSSL_PATH = $openvpnOpenSSL
+            $modulesPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+            } else { $null }
+            if ($modulesPath) { $env:OPENSSL_MODULES = $modulesPath }
+            return
+        }
+        Write-Host "  [WARN] OpenSSL at $openvpnOpenSSL lacks provider modules, continuing search..." -ForegroundColor Yellow
     }
 
     # Check common installation paths
     $commonPaths = @(
         "C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
         "C:\Program Files\OpenSSL-Win32\bin\openssl.exe",
-        "C:\Program Files\OpenVPN\bin\openssl.exe",
         "C:\Program Files\Git\usr\bin\openssl.exe"
     )
 
     foreach ($path in $commonPaths) {
         if (Test-Path $path) {
-            Write-Host "  [OK] OpenSSL found at $path" -ForegroundColor Green
-            $Global:OPENSSL_PATH = $path
-            if (-not $Force) { return }
+            $providersOk = if (Get-Command Test-OpenSSLProvidersAvailable -ErrorAction SilentlyContinue) {
+                Test-OpenSSLProvidersAvailable -OpenSSLPath $path
+            } else {
+                $true
+            }
+            if ($providersOk) {
+                Write-Host "  [OK] OpenSSL found at $path" -ForegroundColor Green
+                $Global:OPENSSL_PATH = $path
+                $modulesPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                    Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+                } else { $null }
+                if ($modulesPath) { $env:OPENSSL_MODULES = $modulesPath }
+                if (-not $Force) { return }
+            }
+            else {
+                Write-Host "  [WARN] OpenSSL at $path lacks provider modules, continuing search..." -ForegroundColor Yellow
+            }
         }
     }
 
-    Write-Host "  Downloading latest OpenSSL for Windows (Win64)..." -ForegroundColor Cyan
-    
-    # Use the latest stable version - OpenSSL 3.6.0 Light
-    $msiUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_6_0.msi"
-    $msiPath = Join-Path $env:TEMP "Win64OpenSSL.msi"
-
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -ErrorAction Stop
-        $ProgressPreference = 'Continue'
-        Write-Host "  Downloaded OpenSSL 3.6.0 Light installer" -ForegroundColor Green
+    $installerDir = Join-Path $Global:OVPN_CONFIG.BasePath "installers"
+    if (-not (Test-Path $installerDir)) {
+        New-Item -Path $installerDir -ItemType Directory -Force | Out-Null
     }
-    catch {
-        Write-Host "  Failed with 3.6.0, trying LTS version 3.5.4..." -ForegroundColor Yellow
-        
-        $fallbackUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_5_4.msi"
-        
+    $preseedPaths = @(
+        $env:OPENSSL_MSI_PATH,
+        (Join-Path $installerDir "Win64OpenSSL_Light.msi"),
+        (Join-Path $installerDir "Win64OpenSSL.msi"),
+        (Join-Path $installerDir "OpenSSL.msi")
+    )
+    foreach ($path in $preseedPaths) {
+        if ($path -and (Test-Path $path)) {
+            Write-Host "  [OK] Using local OpenSSL installer at $path" -ForegroundColor Green
+            $msiPath = $path
+            break
+        }
+    }
+    
+    if (-not $msiPath) {
+        Write-Host "  Downloading latest OpenSSL for Windows (Win64)..." -ForegroundColor Cyan
+    
+        # Use the latest stable version - OpenSSL 3.6.0 Light
+        $msiUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_6_0.msi"
+        $tempDir = Get-TempDir
+        $msiPath = Join-Path $tempDir "Win64OpenSSL.msi"
+
         try {
             $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $fallbackUrl -OutFile $msiPath -UseBasicParsing -ErrorAction Stop
+            Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -ErrorAction Stop
             $ProgressPreference = 'Continue'
-            Write-Host "  Downloaded OpenSSL 3.5.4 Light (LTS) installer" -ForegroundColor Green
+            Write-Host "  Downloaded OpenSSL 3.6.0 Light installer" -ForegroundColor Green
         }
         catch {
-            throw "Failed to download OpenSSL MSI. Please install manually from https://slproweb.com/products/Win32OpenSSL.html"
+            Write-Host "  Failed with 3.6.0, trying LTS version 3.5.4..." -ForegroundColor Yellow
+            
+            $fallbackUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_5_4.msi"
+            
+            try {
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri $fallbackUrl -OutFile $msiPath -UseBasicParsing -ErrorAction Stop
+                $ProgressPreference = 'Continue'
+                Write-Host "  Downloaded OpenSSL 3.5.4 Light (LTS) installer" -ForegroundColor Green
+            }
+            catch {
+                $bits = Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue
+                if ($bits) {
+                    try {
+                        Start-BitsTransfer -Source $fallbackUrl -Destination $msiPath -ErrorAction Stop
+                        Write-Host "  Downloaded OpenSSL 3.5.4 Light (LTS) installer via BITS" -ForegroundColor Green
+                    }
+                    catch {
+                        throw "Failed to download OpenSSL MSI. Place the installer at $installerDir\\Win64OpenSSL.msi or set OPENSSL_MSI_PATH."
+                    }
+                }
+                else {
+                    throw "Failed to download OpenSSL MSI. Place the installer at $installerDir\\Win64OpenSSL.msi or set OPENSSL_MSI_PATH."
+                }
+            }
         }
     }
 
@@ -307,7 +451,7 @@ function Install-OpenSSL {
         "/qn"
         "/norestart"
         "/L*V"
-        "`"$env:TEMP\openssl-install.log`""
+        "`"$tempDir\openssl-install.log`""
     )
 
     $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
@@ -327,6 +471,10 @@ function Install-OpenSSL {
         if (Test-Path $path) {
             Write-Host "  [OK] OpenSSL installed at $path" -ForegroundColor Green
             $Global:OPENSSL_PATH = $path
+            $modulesPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+            } else { $null }
+            if ($modulesPath) { $env:OPENSSL_MODULES = $modulesPath }
             return
         }
     }
@@ -347,22 +495,37 @@ function Install-OpenVPN {
         return
     }
 
-    $version = Get-LatestOpenVPNVersion
-    Write-Host "  Downloading OpenVPN $version..." -ForegroundColor Cyan
-    
-    $installerUrl = "https://build.openvpn.net/downloads/releases/OpenVPN-$version-I001-amd64.msi"
-    $installerPath = Join-Path $env:TEMP "OpenVPN-Installer.msi"
+    $installerInfo = Get-LatestOpenVPNInstallerInfo
+    $version = $installerInfo.Version
+    $installerUrl = $installerInfo.InstallerUrl
+
+    if (-not $installerUrl) {
+        throw "Failed to discover OpenVPN installer from $($installerInfo.SourcePage)"
+    }
+
+    if ($version) {
+        Write-Host "  Latest OpenVPN version: $version" -ForegroundColor Gray
+        Write-Host "  Downloading OpenVPN $version..." -ForegroundColor Cyan
+    }
+    else {
+        Write-Host "  Latest OpenVPN version: unknown (downloading latest MSI)..." -ForegroundColor Gray
+        Write-Host "  Downloading OpenVPN..." -ForegroundColor Cyan
+    }
+
+    $tempDir = Get-TempDir
+    $installerPath = Join-Path $tempDir "OpenVPN-Installer.msi"
 
     try {
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing -ErrorAction Stop
+        $headers = @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OpenVPN-MGMT/1.0" }
+        Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing -Headers $headers -ErrorAction Stop
         $ProgressPreference = 'Continue'
         
         $fileSizeMB = [math]::Round((Get-Item $installerPath).Length / 1MB, 2)
         Write-Host "  Downloaded successfully ($fileSizeMB MB)" -ForegroundColor Green
     }
     catch {
-        throw "Failed to download OpenVPN installer from $installerUrl"
+        throw "Failed to download OpenVPN installer from $installerUrl. Error: $($_.Exception.Message)"
     }
 
     Write-Host "  Installing OpenVPN..." -ForegroundColor Cyan
@@ -374,7 +537,7 @@ function Install-OpenVPN {
         "/norestart"
         "ADDLOCAL=ALL"
         "/L*V"
-        "`"$env:TEMP\openvpn-install.log`""
+        "`"$tempDir\openvpn-install.log`""
     )
 
     $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
@@ -387,7 +550,12 @@ function Install-OpenVPN {
         throw "OpenVPN installation completed but executable not found"
     }
 
-    Write-Host "  [OK] OpenVPN $version installed successfully" -ForegroundColor Green
+    if ($version) {
+        Write-Host "  [OK] OpenVPN $version installed successfully" -ForegroundColor Green
+    }
+    else {
+        Write-Host "  [OK] OpenVPN installed successfully" -ForegroundColor Green
+    }
     Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
 }
 
@@ -470,47 +638,115 @@ function Initialize-PKI {
 
 function Initialize-CRL {
     $crlPath = Join-Path $Global:OVPN_CONFIG.CertPath "crl\crl.pem"
+    $crlDir = Split-Path $crlPath -Parent
     $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
     $caPass = Join-Path $caPath "ca.pass"
     $indexFile = Join-Path $caPath "index.txt"
+    $serialFile = Join-Path $caPath "serial"
+    $issuedDir = Join-Path $caPath "issued"
+    
+    # Ensure CRL/CA directories exist
+    if (-not (Test-Path $crlDir)) {
+        New-Item -Path $crlDir -ItemType Directory -Force | Out-Null
+    }
+    if (-not (Test-Path $issuedDir)) {
+        New-Item -Path $issuedDir -ItemType Directory -Force | Out-Null
+    }
     
     # Create index.txt if missing
     if (-not (Test-Path $indexFile)) {
         New-Item -Path $indexFile -ItemType File -Force | Out-Null
     }
     
-    # Read CA password
-    $encryptedPassword = (Get-Content $caPass -Raw).Trim()
-    $securePassword = $encryptedPassword | ConvertTo-SecureString
-    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-    )
+    # Create serial if missing (required by OpenSSL CA config)
+    if (-not (Test-Path $serialFile)) {
+        "01" | Out-File -FilePath $serialFile -Encoding ASCII -NoNewline
+    }
+    
+    # Read CA password (supports DPAPI-encrypted or legacy plaintext)
+    $password = Get-CAPlaintextPassphrase -PassFilePath $caPass
+    
+    $providerConfig = ""
+    if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+        $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+        if ($opensslVersion -match '^OpenSSL\s+3\.') {
+            $providerConfig = @"
+openssl_conf = openssl_init
+
+[ openssl_init ]
+providers = provider_sect
+
+[ provider_sect ]
+default = default_sect
+base = base_sect
+
+[ default_sect ]
+activate = 1
+
+[ base_sect ]
+activate = 1
+"@
+        }
+    }
     
     # Create minimal openssl.cnf for CRL generation
+    $caPathEsc = $caPath -replace '\\','\\\\'
     $crlConfig = @"
+$providerConfig
 [ ca ]
 default_ca = CA_default
 
 [ CA_default ]
-dir = $($caPath -replace '\\','/')
+dir = $caPathEsc
 database = `$dir/index.txt
+serial = `$dir/serial
+new_certs_dir = `$dir/issued
 certificate = `$dir/ca.crt
 private_key = `$dir/ca.key
 default_md = sha256
+default_crl_days = 30
+policy = policy_anything
+
+[ policy_anything ]
+countryName            = optional
+stateOrProvinceName    = optional
+localityName           = optional
+organizationName       = optional
+organizationalUnitName = optional
+commonName             = supplied
+emailAddress           = optional
 "@
     
     $configPath = Join-Path $caPath "crl.cnf"
     $crlConfig | Out-File -FilePath $configPath -Encoding ASCII
     
     # Generate CRL
+    $providerArgs = ""
+    $providerPath = $null
+    if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+        $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+        if ($opensslVersion -match '^OpenSSL\s+3\.') {
+            $providerArgs = "-provider default -provider base"
+            $providerPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+            } else { $null }
+            if ($providerPath) {
+                $providerArgs = "-provider default -provider base -provider-path `"$providerPath`""
+            }
+        }
+    }
+    
     $processInfo = New-Object System.Diagnostics.ProcessStartInfo
     $processInfo.FileName = $Global:OPENSSL_PATH
-    $processInfo.Arguments = "ca -config `"$configPath`" -gencrl -passin stdin -out `"$crlPath`""
+    $processInfo.Arguments = "ca $providerArgs -config `"$configPath`" -gencrl -passin stdin -out `"$crlPath`""
     $processInfo.RedirectStandardInput = $true
     $processInfo.RedirectStandardOutput = $true
     $processInfo.RedirectStandardError = $true
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
+    if ($providerPath) {
+        $processInfo.Environment["OPENSSL_MODULES"] = $providerPath
+    }
     
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $processInfo
@@ -520,8 +756,52 @@ default_md = sha256
     $process.WaitForExit()
     
     if ($process.ExitCode -ne 0) {
-        Write-Warning "CRL generation returned non-zero exit code, but file may still be valid"
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $detail = if ($stderr) { $stderr.Trim() } elseif ($stdout) { $stdout.Trim() } else { "No output captured" }
+        Write-Warning "CRL generation returned exit code $($process.ExitCode): $detail"
     }
+}
+
+function Get-CAPlaintextPassphrase {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PassFilePath
+    )
+
+    if (Get-Command Get-CAPassphrase -ErrorAction SilentlyContinue) {
+        try {
+            return (Get-CAPassphrase)
+        }
+        catch {
+            # fall back to manual handling below
+        }
+    }
+
+    if (-not (Test-Path $PassFilePath)) {
+        throw "CA passphrase file not found: $PassFilePath"
+    }
+
+    $rawContent = Get-Content $PassFilePath -Raw
+    $rawContent = if ($null -ne $rawContent) { $rawContent.Trim() } else { "" }
+
+    if (-not $rawContent) {
+        throw "CA passphrase file is empty: $PassFilePath"
+    }
+
+    try {
+        $securePassword = $rawContent | ConvertTo-SecureString -ErrorAction Stop
+        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        )
+        if ($plainPass) { return $plainPass }
+    }
+    catch {
+        # assume plaintext
+    }
+
+    return $rawContent
 }
 
 function New-CAManual {
@@ -575,7 +855,8 @@ function New-CAManual {
     }
     
     # Create CA certificate with config
-    $caExtConfigPath = Join-Path $env:TEMP "ca_ext_$([Guid]::NewGuid().ToString()).cnf"
+    $tempDir = Get-TempDir
+    $caExtConfigPath = Join-Path $tempDir "ca_ext_$([Guid]::NewGuid().ToString()).cnf"
     $caExtConfig = @"
 [ req ]
 distinguished_name = req_distinguished_name
@@ -642,32 +923,82 @@ function New-ServerCertManual {
     
     $openssl = $Global:OPENSSL_PATH
     
-    $encryptedPassword = (Get-Content $caPass -Raw).Trim()
-    
     try {
-        $securePassword = $encryptedPassword | ConvertTo-SecureString -ErrorAction Stop
-        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-        )
+        $password = Get-CAPlaintextPassphrase -PassFilePath $caPass
     }
     catch {
-        throw "Failed to decrypt CA password"
+        throw "Failed to read CA password: $($_.Exception.Message)"
     }
     
-    & $openssl genrsa -out (Join-Path $serverDir "server.key") 4096 2>&1 | Out-Null
+    if (-not (Test-Path $serverDir)) {
+        New-Item -Path $serverDir -ItemType Directory -Force | Out-Null
+    }
+
+    $serverKeyPath = Join-Path $serverDir "server.key"
+    $serverCsrPath = Join-Path $serverDir "server.csr"
+
+    & $openssl genrsa -out $serverKeyPath 4096 2>&1 | Out-Null
     
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to generate server private key"
     }
-    
-    $serverSubj = "/C=$($CertConfig.CACountry)/ST=$($CertConfig.CAState)/L=$($CertConfig.CALocality)/O=$($CertConfig.CAOrganization)/OU=Server/CN=server"
-    & $openssl req -new -key (Join-Path $serverDir "server.key") -out (Join-Path $serverDir "server.csr") -subj $serverSubj 2>&1 | Out-Null
-    
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to generate server CSR"
+
+    $tempDir = Get-TempDir
+    $reqConfigPath = Join-Path $tempDir "server_req_$([Guid]::NewGuid().ToString()).cnf"
+
+    $escape = {
+        param([string]$value)
+        if ($null -eq $value) { return "" }
+        return ($value -replace '\\', '\\\\') -replace '"', "'"
+    }
+
+    $reqConfig = @"
+[ req ]
+prompt = no
+distinguished_name = req_dn
+string_mask = utf8only
+
+[ req_dn ]
+C = $(& $escape $CertConfig.CACountry)
+ST = $(& $escape $CertConfig.CAState)
+L = $(& $escape $CertConfig.CALocality)
+O = $(& $escape $CertConfig.CAOrganization)
+OU = Server
+CN = server
+"@
+
+    $reqConfig | Out-File -FilePath $reqConfigPath -Encoding UTF8
+
+    try {
+        $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $openssl
+        $processInfo.Arguments = "req -new -key `"$serverKeyPath`" -out `"$serverCsrPath`" -config `"$reqConfigPath`""
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        $process.WaitForExit()
+
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $process.StandardError.ReadToEnd()
+            if (-not $errorOutput) {
+                $errorOutput = $process.StandardOutput.ReadToEnd()
+            }
+            throw "Failed to generate server CSR: $errorOutput"
+        }
+    }
+    finally {
+        if (Test-Path $reqConfigPath) {
+            Remove-Item $reqConfigPath -Force -ErrorAction SilentlyContinue
+        }
     }
     
-    $extConfigPath = Join-Path $env:TEMP "server_ext_$([Guid]::NewGuid().ToString()).cnf"
+    $tempDir = Get-TempDir
+    $extConfigPath = Join-Path $tempDir "server_ext_$([Guid]::NewGuid().ToString()).cnf"
     $extConfig = @"
 [ server_cert ]
 basicConstraints = CA:FALSE

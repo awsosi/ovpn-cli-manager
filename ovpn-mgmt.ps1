@@ -71,7 +71,7 @@ $Global:OVPN_CONFIG = @{
     DatabasePath      = "C:\\ProgramData\\OpenVPN-MGMT\\database\\clients.db"
     LogPath           = "C:\\ProgramData\\OpenVPN-MGMT\\logs"
     BackupPath        = "C:\\ProgramData\\OpenVPN-MGMT\\backups"
-    OpenVPNUrl        = "https://openvpn.net/downloads/openvpn-latest-stable.msi"
+    OpenVPNUrl        = "https://openvpn.net/community-downloads/"
     MinPowerShellVer  = "7.4"
     RequiredModules   = @('PSSQLite')
 }
@@ -123,6 +123,8 @@ if (Test-Path $ModulePath) {
     $moduleFiles = Get-ChildItem -Path $ModulePath -Filter "*.psm1" -Recurse -ErrorAction SilentlyContinue
     
     if ($moduleFiles) {
+        $utilsModule = $moduleFiles | Where-Object { $_.BaseName -eq 'Utils' }
+        $moduleFiles = @($utilsModule) + ($moduleFiles | Where-Object { $_.BaseName -ne 'Utils' })
         foreach ($moduleFile in $moduleFiles) {
             try {
                 Import-Module $moduleFile.FullName -Force -ErrorAction Stop

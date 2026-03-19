@@ -162,44 +162,78 @@ function New-ClientCertificate {
     Write-Host "  [2/5] Creating certificate signing request..." -ForegroundColor Cyan
     $commonName = "client-$ClientName-$(Get-Date -Format 'yyyyMMddHHmmss')"
     
+    # Ensure we have an OpenSSL config (avoid default OpenVPN build path)
+    $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
+    $configPath = Join-Path $caPath "openssl.cnf"
+    $tempConfigPath = $null
+    
+    if (-not (Test-Path $configPath)) {
+        if (Get-Command Restore-OpenSSLConfig -ErrorAction SilentlyContinue) {
+            Restore-OpenSSLConfig
+        }
+    }
+    
+    if (-not (Test-Path $configPath)) {
+        $tempConfigPath = Join-Path $env:TEMP "client_req_$([Guid]::NewGuid().ToString()).cnf"
+        $reqConfig = @"
+[ req ]
+prompt = no
+distinguished_name = req_dn
+string_mask = utf8only
+
+[ req_dn ]
+C = US
+ST = State
+L = City
+O = OpenVPN-Client
+OU = Client
+CN = $commonName
+"@
+        $reqConfig | Out-File -FilePath $tempConfigPath -Encoding ASCII
+    }
+    
+    $configToUse = if ($tempConfigPath) { $tempConfigPath } else { $configPath }
+    
     # Generate CSR using password via stdin
     $processInfo = New-Object System.Diagnostics.ProcessStartInfo
     $processInfo.FileName = $Global:OPENSSL_PATH
-    $processInfo.Arguments = "req -new -key `"$clientKey`" -passin stdin -out `"$clientCsr`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-Client/CN=$commonName`""
+    $processInfo.Arguments = "req -new -key `"$clientKey`" -passin stdin -out `"$clientCsr`" -subj `"/C=US/ST=State/L=City/O=OpenVPN-Client/CN=$commonName`" -config `"$configToUse`""
     $processInfo.RedirectStandardInput = $true
     $processInfo.RedirectStandardOutput = $true
     $processInfo.RedirectStandardError = $true
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
     
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $processInfo
-    $process.Start() | Out-Null
-    
-    $process.StandardInput.WriteLine($plainPass)
-    $process.StandardInput.Close()
-    
-    $process.WaitForExit()
-    
-    if ($process.ExitCode -ne 0) {
-        $errorOutput = $process.StandardError.ReadToEnd()
-        throw "Failed to generate CSR: $errorOutput"
+    try {
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        
+        $process.StandardInput.WriteLine($plainPass)
+        $process.StandardInput.Close()
+        
+        $process.WaitForExit()
+        
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $process.StandardError.ReadToEnd()
+            throw "Failed to generate CSR: $errorOutput"
+        }
+    }
+    finally {
+        if ($tempConfigPath -and (Test-Path $tempConfigPath)) {
+            Remove-Item $tempConfigPath -Force -ErrorAction SilentlyContinue
+        }
     }
 
     # Sign the certificate with CA
     Write-Host "  [3/5] Signing certificate with CA..." -ForegroundColor Cyan
     
-    # Read and decrypt CA password (in memory only)
-    $encryptedPassword = (Get-Content $caPass -Raw).Trim()
-    
+    # Read CA password (supports DPAPI-encrypted or legacy plaintext)
     try {
-        $securePassword = $encryptedPassword | ConvertTo-SecureString -ErrorAction Stop
-        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-        )
+        $password = Get-CAPlaintextPassphrase -PassFilePath $caPass
     }
     catch {
-        throw "Failed to decrypt CA password. Error: $($_.Exception.Message)"
+        throw "Failed to read CA password. Error: $($_.Exception.Message)"
     }
     
     # Create OpenSSL extensions config for client certificates
@@ -304,13 +338,26 @@ function Export-ClientProfile {
     $clientCert = Join-Path $Global:OVPN_CONFIG.CertPath "clients\$ClientName.crt"
     $clientKey = Join-Path $Global:OVPN_CONFIG.CertPath "clients\$ClientName.key"
     $tlsAuth = Join-Path $Global:OVPN_CONFIG.CertPath "server\ta.key"
+    $tlsAuthError = $null
+    if (Get-Command Ensure-TLSAuthKey -ErrorAction SilentlyContinue) {
+        try {
+            $tlsAuth = Ensure-TLSAuthKey -PreferredPath $tlsAuth
+        } catch {
+            $tlsAuthError = $_
+        }
+    }
 
     # Verify all required files exist
     $missingFiles = @()
     if (-not (Test-Path $caCert)) { $missingFiles += "CA certificate" }
     if (-not (Test-Path $clientCert)) { $missingFiles += "Client certificate" }
     if (-not (Test-Path $clientKey)) { $missingFiles += "Client key" }
-    if (-not (Test-Path $tlsAuth)) { $missingFiles += "TLS-Auth key" }
+    if (-not (Test-Path $tlsAuth)) {
+        if ($tlsAuthError) {
+            throw $tlsAuthError
+        }
+        $missingFiles += "TLS-Auth key"
+    }
     
     if ($missingFiles.Count -gt 0) {
         throw "Missing required files: $($missingFiles -join ', '). Please run installation first or regenerate server certificates."
@@ -640,15 +687,29 @@ function Update-CRL {
         $caPath = Join-Path $Global:OVPN_CONFIG.CertPath "ca"
         $caPass = Join-Path $caPath "ca.pass"
         $indexFile = Join-Path $caPath "index.txt"
+        $serialFile = Join-Path $caPath "serial"
+        $issuedDir = Join-Path $caPath "issued"
         $crlSource = Join-Path $Global:OVPN_CONFIG.CertPath "crl\crl.pem"
         $crlDest = Join-Path $Global:OVPN_CONFIG.ConfigPath "crl.pem"
+        $crlDir = Split-Path $crlSource -Parent
         
-        # Read CA password
-        $encryptedPassword = (Get-Content $caPass -Raw).Trim()
-        $securePassword = $encryptedPassword | ConvertTo-SecureString
-        $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-        )
+        if (-not (Test-Path $crlDir)) {
+            New-Item -Path $crlDir -ItemType Directory -Force | Out-Null
+        }
+        
+        # Read CA password (supports DPAPI-encrypted or legacy plaintext)
+        $password = Get-CAPlaintextPassphrase -PassFilePath $caPass
+        
+        # Ensure CA bookkeeping files exist
+        if (-not (Test-Path $indexFile)) {
+            New-Item -Path $indexFile -ItemType File -Force | Out-Null
+        }
+        if (-not (Test-Path $serialFile)) {
+            "01" | Out-File -FilePath $serialFile -Encoding ASCII -NoNewline
+        }
+        if (-not (Test-Path $issuedDir)) {
+            New-Item -Path $issuedDir -ItemType Directory -Force | Out-Null
+        }
         
         # Add revoked cert to index.txt if serial number provided
         if ($SerialNumber) {
@@ -657,32 +718,89 @@ function Update-CRL {
             Add-Content -Path $indexFile -Value $indexEntry
         }
         
+        $providerConfig = ""
+        if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+            $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+            if ($opensslVersion -match '^OpenSSL\s+3\.') {
+                $providerConfig = @"
+openssl_conf = openssl_init
+
+[ openssl_init ]
+providers = provider_sect
+
+[ provider_sect ]
+default = default_sect
+base = base_sect
+
+[ default_sect ]
+activate = 1
+
+[ base_sect ]
+activate = 1
+"@
+            }
+        }
+        
         # Create minimal openssl.cnf for CRL
+        $caPathEsc = $caPath -replace '\\','\\\\'
+        $certPathEsc = $Global:OVPN_CONFIG.CertPath -replace '\\','\\\\'
         $crlConfig = @"
+$providerConfig
 [ ca ]
 default_ca = CA_default
 
 [ CA_default ]
-dir = $($caPath -replace '\\','/')
+dir = $caPathEsc
 database = `$dir/index.txt
+serial = `$dir/serial
+new_certs_dir = `$dir/issued
 certificate = `$dir/ca.crt
 private_key = `$dir/ca.key
 default_md = sha256
-crl_dir = $($Global:OVPN_CONFIG.CertPath -replace '\\','/')/crl
+default_crl_days = 30
+crl_dir = $certPathEsc\\crl
+policy = policy_anything
+
+[ policy_anything ]
+countryName            = optional
+stateOrProvinceName    = optional
+localityName           = optional
+organizationName       = optional
+organizationalUnitName = optional
+commonName             = supplied
+emailAddress           = optional
 "@
         
         $configPath = Join-Path $caPath "crl.cnf"
         $crlConfig | Out-File -FilePath $configPath -Encoding ASCII
         
         # Generate CRL
+        $providerArgs = ""
+        $providerPath = $null
+        if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+            $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+            if ($opensslVersion -match '^OpenSSL\s+3\.') {
+                $providerArgs = "-provider default -provider base"
+                $providerPath = if (Get-Command Get-OpenSSLModulesPath -ErrorAction SilentlyContinue) {
+                    Get-OpenSSLModulesPath -OpenSSLPath $Global:OPENSSL_PATH
+                } else { $null }
+                if ($providerPath) {
+                    $providerArgs = "-provider default -provider base -provider-path `"$providerPath`""
+                }
+            }
+        }
+        
         $processInfo = New-Object System.Diagnostics.ProcessStartInfo
         $processInfo.FileName = $Global:OPENSSL_PATH
-        $processInfo.Arguments = "ca -config `"$configPath`" -gencrl -passin stdin -out `"$crlSource`""
+        $processInfo.Arguments = "ca $providerArgs -config `"$configPath`" -gencrl -passin stdin -out `"$crlSource`""
         $processInfo.RedirectStandardInput = $true
         $processInfo.RedirectStandardOutput = $true
         $processInfo.RedirectStandardError = $true
         $processInfo.UseShellExecute = $false
         $processInfo.CreateNoWindow = $true
+        if ($providerPath) {
+            $processInfo.Environment["OPENSSL_MODULES"] = $providerPath
+        }
         
         $process = New-Object System.Diagnostics.Process
         $process.StartInfo = $processInfo
@@ -703,6 +821,47 @@ crl_dir = $($Global:OVPN_CONFIG.CertPath -replace '\\','/')/crl
     catch {
         Write-Warning "Failed to update CRL: $_"
     }
+}
+
+function Get-CAPlaintextPassphrase {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PassFilePath
+    )
+
+    if (Get-Command Get-CAPassphrase -ErrorAction SilentlyContinue) {
+        try {
+            return (Get-CAPassphrase)
+        }
+        catch {
+            # fall back to manual handling below
+        }
+    }
+
+    if (-not (Test-Path $PassFilePath)) {
+        throw "CA passphrase file not found: $PassFilePath"
+    }
+
+    $rawContent = Get-Content $PassFilePath -Raw
+    $rawContent = if ($null -ne $rawContent) { $rawContent.Trim() } else { "" }
+
+    if (-not $rawContent) {
+        throw "CA passphrase file is empty: $PassFilePath"
+    }
+
+    try {
+        $securePassword = $rawContent | ConvertTo-SecureString -ErrorAction Stop
+        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        )
+        if ($plainPass) { return $plainPass }
+    }
+    catch {
+        # assume plaintext
+    }
+
+    return $rawContent
 }
 
 # Export all functions

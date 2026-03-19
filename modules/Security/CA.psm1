@@ -34,7 +34,31 @@ function Initialize-CA {
     
     # Generate CA configuration
     $hostname = Get-ServerHostname
+    $providerConfig = ""
+    if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+        $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+        if ($opensslVersion -match '^OpenSSL\s+3\.') {
+            $providerConfig = @"
+openssl_conf = openssl_init
+
+[ openssl_init ]
+providers = provider_sect
+
+[ provider_sect ]
+default = default_sect
+base = base_sect
+
+[ default_sect ]
+activate = 1
+
+[ base_sect ]
+activate = 1
+"@
+        }
+    }
+    
     $caConfig = @"
+$providerConfig
 [ ca ]
 default_ca = CA_default
 
@@ -277,6 +301,66 @@ function New-ServerCertificate {
     Initialize-CRL
 }
 
+function Ensure-TLSAuthKey {
+    [CmdletBinding()]
+    param(
+        [string]$PreferredPath
+    )
+
+    $defaultPath = if ($PreferredPath) { $PreferredPath } else { Join-Path $Global:OVPN_CONFIG.CertPath "server\ta.key" }
+    if (Test-Path $defaultPath) {
+        return $defaultPath
+    }
+
+    $candidatePath = $null
+    $serverConfigPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "server.ovpn"
+    if (Test-Path $serverConfigPath) {
+        $line = Get-Content $serverConfigPath | Where-Object { $_ -match '^\s*tls-auth\s+' } | Select-Object -First 1
+        if ($line) {
+            $candidatePath = $line -replace '^\s*tls-auth\s+', ''
+            $candidatePath = $candidatePath -replace '\s+\d+\s*$', ''
+            $candidatePath = $candidatePath.Trim().Trim('"')
+            if ($candidatePath -and (Test-Path $candidatePath)) {
+                return $candidatePath
+            }
+        }
+    }
+
+    if (-not $candidatePath) {
+        $configKeyPath = Join-Path $Global:OVPN_CONFIG.ConfigPath "ta.key"
+        if (Test-Path $configKeyPath) {
+            return $configKeyPath
+        }
+    }
+
+    $targetPath = if ($candidatePath) { $candidatePath } else { $defaultPath }
+    $targetDir = Split-Path $targetPath -Parent
+    if (-not (Test-Path $targetDir)) {
+        New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
+    }
+
+    $openvpnPaths = @(
+        "C:\Program Files\OpenVPN\bin\openvpn.exe",
+        "C:\Program Files (x86)\OpenVPN\bin\openvpn.exe"
+    )
+    $openvpn = $openvpnPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $openvpn) {
+        $cmd = Get-Command openvpn.exe -ErrorAction SilentlyContinue
+        if ($cmd) { $openvpn = $cmd.Source }
+    }
+    if (-not $openvpn) {
+        throw "OpenVPN executable not found. Install OpenVPN or provide a TLS-Auth key at: $targetPath"
+    }
+
+    $result = & $openvpn --genkey secret $targetPath 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $targetPath)) {
+        throw "Failed to generate TLS-Auth key at '$targetPath': $result"
+    }
+
+    Write-Log "TLS-Auth key generated: $targetPath" -Level Success
+    return $targetPath
+}
+
 function Initialize-CRL {
     [CmdletBinding()]
     param()
@@ -509,18 +593,31 @@ function Get-CAPassphrase {
     $passFile = Join-Path $caPath "ca.pass"
     
     if (Test-Path $passFile) {
-        # Read the DPAPI-encrypted password
-        $encryptedPassword = (Get-Content $passFile -Raw).Trim()
-        
-        # Decrypt it using ConvertTo-SecureString
-        $securePassword = $encryptedPassword | ConvertTo-SecureString
-        
-        # Convert to plain text for OpenSSL
-        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-        )
-        
-        return $plainPass
+        $rawContent = Get-Content $passFile -Raw
+        $rawContent = if ($null -ne $rawContent) { $rawContent.Trim() } else { "" }
+
+        if (-not $rawContent) {
+            throw "CA passphrase file is empty: $passFile"
+        }
+
+        # Prefer DPAPI-encrypted format; fall back to plaintext if legacy file
+        try {
+            $securePassword = $rawContent | ConvertTo-SecureString -ErrorAction Stop
+            $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+                [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+            )
+            if ($plainPass) {
+                return $plainPass
+            }
+        }
+        catch {
+            # Likely stored as plaintext from older versions
+            if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+                Write-Log "CA passphrase appears to be stored in plaintext. Using as-is." -Level Warning
+            }
+        }
+
+        return $rawContent
     }
     
     # Prompt interactively
@@ -553,7 +650,31 @@ function Restore-OpenSSLConfig {
         New-Item -Path $caPath -ItemType Directory -Force | Out-Null
     }
     
+    $providerConfig = ""
+    if ($Global:OPENSSL_PATH -and (Test-Path $Global:OPENSSL_PATH)) {
+        $opensslVersion = & $Global:OPENSSL_PATH version 2>$null
+        if ($opensslVersion -match '^OpenSSL\s+3\.') {
+            $providerConfig = @"
+openssl_conf = openssl_init
+
+[ openssl_init ]
+providers = provider_sect
+
+[ provider_sect ]
+default = default_sect
+base = base_sect
+
+[ default_sect ]
+activate = 1
+
+[ base_sect ]
+activate = 1
+"@
+        }
+    }
+    
     $caConfig = @"
+$providerConfig
 [ ca ]
 default_ca = CA_default
 
@@ -677,4 +798,4 @@ function Get-CertificateInfo {
     return [PSCustomObject]$info
 }
 
-Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Restore-OpenSSLConfig, Invoke-OpenSSL, Get-CertificateInfo
+Export-ModuleMember -Function Initialize-CA, New-ServerCertificate, Ensure-TLSAuthKey, Initialize-CRL, Update-CRL, New-CRL, Get-CAPassphrase, Restore-OpenSSLConfig, Invoke-OpenSSL, Get-CertificateInfo
