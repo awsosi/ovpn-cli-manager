@@ -403,8 +403,8 @@ function Install-OpenSSL {
     if (-not $msiPath) {
         Write-Host "  Downloading latest OpenSSL for Windows (Win64)..." -ForegroundColor Cyan
     
-        # Use the latest stable version - OpenSSL 3.6.0 Light
-        $msiUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_6_0.msi"
+        # Use the latest stable version - OpenSSL 3.6.1 Light
+        $msiUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_6_1.msi"
         $tempDir = Get-TempDir
         $msiPath = Join-Path $tempDir "Win64OpenSSL.msi"
 
@@ -412,10 +412,10 @@ function Install-OpenSSL {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -ErrorAction Stop
             $ProgressPreference = 'Continue'
-            Write-Host "  Downloaded OpenSSL 3.6.0 Light installer" -ForegroundColor Green
+            Write-Host "  Downloaded OpenSSL 3.6.1 Light installer" -ForegroundColor Green
         }
         catch {
-            Write-Host "  Failed with 3.6.0, trying LTS version 3.5.4..." -ForegroundColor Yellow
+            Write-Host "  Failed with 3.6.1, trying LTS version 3.5.4..." -ForegroundColor Yellow
             
             $fallbackUrl = "https://slproweb.com/download/Win64OpenSSL_Light-3_5_4.msi"
             
